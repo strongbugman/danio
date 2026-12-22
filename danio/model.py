@@ -4,6 +4,7 @@ Base ORM model with CRUD
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
 import logging
@@ -175,13 +176,14 @@ class Model:
         database = (
             database if database else self.__class__.get_database(Operation.CREATE)
         )
+        await self.before_create(validate=validate)
+        # dump after hooks, which may change the instance
         data = self.dump(fields=fields, ignore_fields=ignore_fields)
         primary_field = self.schema.primary_field
         primary_supplied = bool(getattr(self, primary_field.model_name))
         if primary_field.name in data and not data[primary_field.name]:
             data.pop(primary_field.name)
         primary_omitted = primary_field.name not in data
-        await self.before_create(validate=validate)
 
         builder = schema.Insert(
             insert_data=[data],
@@ -207,7 +209,12 @@ class Model:
         """
         assert self.primary
         await self.before_update(validate=validate)
-        data = self.dump(fields=fields, ignore_fields=ignore_fields)
+        # dump() uses column names, SqlChain.update() uses model names
+        model_names = {f.name: f.model_name for f in self.schema.fields}
+        data = {
+            model_names[k]: v
+            for k, v in self.dump(fields=fields, ignore_fields=ignore_fields).items()
+        }
         rowcount = await self.__class__.where(
             self.schema.primary_field == self.primary,
             database=database,
@@ -255,11 +262,21 @@ class Model:
         database: typing.Optional[Database] = None,
         fields: typing.Iterable[Field] = tuple(),
     ) -> MODEL_TV:
+        """Refresh all fields, or only the given ones; raise NotFound if row is gone"""
+        fields = list(fields)
         new = await self.__class__.where(
             self.schema.primary_field == self.primary, database=database
-        ).fetch_one(fields=fields)
-        for f in dataclasses.fields(self):  # type: ignore[arg-type]
-            setattr(self, f.name, getattr(new, f.name))
+        ).must_fetch_one(
+            # relations loaded after reading need the primary key
+            fields=[self.schema.primary_field, *fields] if fields else ()
+        )
+        names = (
+            [f.model_name for f in fields]
+            if fields
+            else [f.name for f in dataclasses.fields(self)]  # type: ignore[arg-type]
+        )
+        for name in names:
+            setattr(self, name, getattr(new, name))
         return self
 
     async def get_or_create(
@@ -531,6 +548,8 @@ class Model:
     def get_schema(cls) -> Schema:
         schema = Schema(name=cls.table_name)
         schema.abstracted = cls.table_abstracted
+        # original Annotated field id -> this model's copy
+        copied_fields: typing.Dict[int, Field] = {}
         # fields
         for f in dataclasses.fields(cls):  # type: ignore[arg-type]
             if isinstance(f.default, Field):  # from dataclass default
@@ -546,6 +565,9 @@ class Model:
                     if type(meta) is type and issubclass(meta, Field):
                         meta = meta()
                     if isinstance(meta, Field):
+                        # one Annotated alias may be shared by many fields
+                        origin, meta = meta, copy.copy(meta)
+                        copied_fields.setdefault(id(origin), meta)
                         meta.model_name = f.name
                         if not meta.name:
                             meta.name = f.name
@@ -556,6 +578,7 @@ class Model:
                         setattr(cls, f.name, meta)
                         setattr(cls, f.name.upper(), meta)
                     elif isinstance(meta, RelationField):
+                        meta = copy.copy(meta)
                         meta.set_model_name(f.name)
                         schema.relation_fields.append(meta)
                         setattr(cls, f.name, meta)
@@ -568,7 +591,7 @@ class Model:
                     _fields = []
                     for key in keys:
                         if isinstance(key, Field):
-                            _fields.append(key)
+                            _fields.append(copied_fields.get(id(key), key))
                         elif isinstance(key, str) and key in fields:
                             _fields.append(fields[key])
                         else:
@@ -588,38 +611,47 @@ class Model:
                 for line in (
                     await database.fetch_all(f"SHOW CREATE TABLE `{cls.table_name}`")
                 )[0][1].split("\n")[1:-1]:
-                    if "PRIMARY KEY" in line:
-                        db_name = field_name_pattern.findall(line)[0]
+                    line = line.strip()
+                    # `a` int(11) NOT NULL COMMENT 'it''s', -> a, int(11), NOT NULL ...
+                    column = re.match(r"`([^`]+)` (\S+)(.*)", line)
+                    comment = re.search(r" COMMENT '((?:[^']|'')*)'", line)
+                    # keywords in comment are not definitions
+                    definition = line[: comment.start()] if comment else line
+                    if column:
+                        db_name = column[1]
+                        field_type = column[2].rstrip(",")
+                        options = definition[column.end(2) :]
+                        schema.fields.append(
+                            Schema.detect_field_type(database, field_type)(
+                                name=db_name,
+                                comment=comment[1]
+                                .replace("''", "'")
+                                .replace("\\\\", "\\")
+                                if comment
+                                else "",
+                                type=field_type,
+                                model_name=model_names.get(db_name, ""),
+                                auto_increment="AUTO_INCREMENT" in options,
+                                not_null="NOT NULL" in options,
+                            )
+                        )
+                    elif definition.startswith("PRIMARY KEY"):
+                        db_name = field_name_pattern.findall(definition)[0]
                         for f in schema.fields:
                             if db_name == f.name:
                                 f.primary = True
                                 break
-                    elif "FOREIGN KEY" in line:
-                        logging.warning("FOREIGN KEY not support!")
-                    elif "KEY" in line:
+                    elif definition.startswith("CONSTRAINT"):
+                        if re.match(r"CONSTRAINT `[^`]+` FOREIGN KEY", definition):
+                            logging.warning("FOREIGN KEY not support!")
+                    elif re.match(r"(\w+ )?KEY `", definition):
                         fields = {f.name: f for f in schema.fields}
-                        index_fields = []
-                        _names = field_name_pattern.findall(line)
-                        index_name = _names[0]
-                        index_fields = [fields[n] for n in _names[1:]]
+                        index_name, *_names = field_name_pattern.findall(definition)
                         schema.indexes.append(
                             Index(
-                                fields=index_fields,
-                                unique="UNIQUE" in line,
+                                fields=[fields[n] for n in _names],
+                                unique=definition.startswith("UNIQUE"),
                                 name=index_name,
-                            )
-                        )
-                    else:
-                        db_name = field_name_pattern.findall(line)[0]
-                        name = model_names.get(db_name, "")
-                        field_type = line.split("`")[-1].split(" ")[1]
-                        schema.fields.append(
-                            Schema.detect_field_type(database, field_type)(
-                                name=db_name,
-                                type=field_type,
-                                model_name=name,
-                                auto_increment="AUTO_INCREMENT" in line,
-                                not_null="NOT NULL" in line,
                             )
                         )
             except Exception as e:
@@ -769,9 +801,11 @@ class SqlChain(schema.Crud, typing.Generic[MODEL_TV]):
         fields: typing.Iterable[Field] = tuple(),
         ignore_fields: typing.Iterable[Field] = tuple(),
     ) -> MODEL_TV:
+        fields, ignore_fields = list(fields), list(ignore_fields)
         instance = await self.fetch_one(fields=fields, ignore_fields=ignore_fields)
         if instance is None:
-            raise exception.NotFound(f"{self.model} {self.to_select_sql()}")
+            sql = self.to_select_sql(fields=fields, ignore_fields=ignore_fields)
+            raise exception.NotFound(f"{self.model} {sql}")
         else:
             return instance
 

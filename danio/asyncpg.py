@@ -17,7 +17,7 @@ class PostgresConnection(postgres.PostgresConnection):
             )
             status = _status.decode()
             last_id = row_count = 0
-            if "RETURNING id" in _query:
+            if "RETURNING " in _query and data:
                 last_id = data[-1][0]
             if "INSERT" in status or "UPDATE" in status or "DELETE" in status:
                 row_count = int(status.split(" ")[-1])

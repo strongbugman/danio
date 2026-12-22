@@ -11,10 +11,10 @@ orjson.dumps(Cat(name="cc"))
 
 ## Update?
 
-For `update`, `create_or_update` and `upset` will return a `updated` variable:
+For `update`, `create_or_update` and `upsert` will return a `updated` variable:
 ```python
 updated = await Cat(id=3, name="new name").update()
-cat, created, updated = await Cat(id=3, name="new name").create_update((Cat.id, ))
+cat, created, updated = await Cat(id=3, name="new name").create_or_update((Cat.id, ))
 created, updated = await Cat.upsert(
     [
         dict(id=3, name="new name"),

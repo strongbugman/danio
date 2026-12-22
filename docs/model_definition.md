@@ -87,6 +87,17 @@ class Cat(danio.Model):
     age: typing.Annotated[int, danio.IntField] = 0
 ```
 
+One `Annotated` type can be shared by many fields:
+
+```python
+Name = typing.Annotated[str, danio.CharField(type="varchar(64)")]
+
+@danio.model
+class User(danio.Model):
+    first_name: Name = ""
+    last_name: Name = ""
+```
+
 ### Class Attribute and Instance Attribute
 
 By `dataclasses` we can access model field by class attribute, eg:
@@ -161,11 +172,11 @@ class UserProfile(danio.Model):
     level: typing.Annotated[int, danio.IntField] = 0
 
     @classmethod
-    def get_index_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
-        return ((level, user_id,),)
+    def get_table_index_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
+        return ((cls.LEVEL, cls.USER_ID),)
 
     @classmethod
-    def get_unique_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
+    def get_table_unique_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
         return (("user_id",),)
 ```
 
@@ -222,13 +233,7 @@ class Fish(Pet):
 
 ### Table name
 
-Danio obtain model schema's table name by `get_table_name` method, just join table prefix and model name by default:
-
-```python
-@classmethod
-def get_table_name(cls) -> str:
-    return cls._table_name_prefix + cls.__name__.lower()
-```
+Danio obtain model schema's table name by `get_table_name` method, just join `_table_name_prefix` and snake case model name by default, eg: `UserProfile` -> `user_profile`. Set `_table_name_snake_case = False` to use lower case only(`userprofile`).
 
 ### Database
 
@@ -236,7 +241,7 @@ For model's database instance, defined by `get_database` method:
 
 ```python
 def get_database(
-    cls, operation: Operation, table: str, *args, **kwargs
+    cls, operation: Operation, *args, **kwargs
 ) -> Database
 ```
 
@@ -255,7 +260,7 @@ db = danio.Database(
 class BaseModel(danio.Model):
     @classmethod
     def get_database(
-        cls, operation: danio.Operation, table: str, *args, **kwargs
+        cls, operation: danio.Operation, *args, **kwargs
     ) -> danio.Database:
         return db
 ```
@@ -270,11 +275,11 @@ And we can set more than one database instance:
 # write_db = ...
 @classmethod
 def get_database(
-    cls, operation: danio.Operation, table: str, *args, **kwargs
+    cls, operation: danio.Operation, *args, **kwargs
 ) -> danio.Database:
     if operation == danio.Operation.READ:
         return read_db
-    elif table.startswith("config_"):
+    elif cls.table_name.startswith("config_"):
         return config_db
     else:
         return write_db

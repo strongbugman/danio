@@ -12,6 +12,19 @@ Danio support signal during instance's life cycle, all sql operation interact wi
 * after_update
 * before_delete
 * after_delete
+* before_save - called by `before_create` and `before_update`
+* after_save - called by `after_create` and `after_update`
+
+Changes made in `before_create`, `before_update` and `before_save` will be saved to database, eg:
+```python
+@danio.model
+class User(danio.Model):
+    name: typing.Annotated[str, danio.CharField] = ""
+
+    async def before_save(self):
+        await super().before_save()
+        self.name = self.name.strip()
+```
 
 Special signal:
 

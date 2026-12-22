@@ -11,7 +11,6 @@ import random
 import typing
 from collections import defaultdict
 from datetime import datetime, timedelta
-from functools import reduce
 
 import sqlalchemy
 
@@ -36,6 +35,14 @@ def V(value: typing.Any) -> str:
         .bindparams(df=value)
         .compile(compile_kwargs={"literal_binds": True})
     )
+
+
+def quote_comment(comment: str, type: Database.Type = Database.Type.MYSQL) -> str:
+    """it's -> 'it''s'"""
+    if type == type.MYSQL:
+        # backslash is an escape character only in MySQL
+        comment = comment.replace("\\", "\\\\")
+    return "'" + comment.replace("'", "''") + "'"
 
 
 @dataclasses.dataclass
@@ -125,13 +132,15 @@ class Field:
         default: typing.Any = None,
     ) -> SQLCase:
         return SQLCase(
-            field=self, default=default or self.default, cast_type=self.type
+            field=self,
+            default=self.default_value if default is None else default,
+            cast_type=self.type,
         ).case(expression, value)
 
     def to_sql(self, type: Database.Type = Database.Type.MYSQL) -> str:
         not_null = "NOT NULL" if self.not_null else ""
         if type == type.MYSQL:
-            return f"{type.quote(self.name)} {self.type} {not_null} {'AUTO_INCREMENT' if self.auto_increment else ''} COMMENT '{self.comment}'"
+            return f"{type.quote(self.name)} {self.type} {not_null} {'AUTO_INCREMENT' if self.auto_increment else ''} COMMENT {quote_comment(self.comment, type)}"
         elif type == type.POSTGRES:
             # only support "serail" type for auto increment field
             return f"{type.quote(self.name)} {self.type} {'PRIMARY KEY' if self.primary else ''} {not_null}"
@@ -455,7 +464,7 @@ class Schema:
             for f in self.fields:
                 if f.comment:
                     _sqls.append(
-                        f'COMMENT ON COLUMN "{self.name}"."{f.name}" is \'{f.comment}\';'
+                        f'COMMENT ON COLUMN "{self.name}"."{f.name}" is {quote_comment(f.comment, type)};'
                     )
             sql += "\n".join(_sqls)
         return sql
@@ -474,12 +483,12 @@ class Schema:
             return DecimalField
         elif utils.contains(field_type, ("binary", "blob", "bytea", "bit")):
             return BytesField
+        elif utils.contains(field_type, ("datetime", "timestamp")):
+            return DateTimeField
         elif utils.contains(field_type, ("date",)):
             return DateField
         elif utils.contains(field_type, ("time",)):
             return TimeField
-        elif utils.contains(field_type, ("datetime", "timestamp")):
-            return DateTimeField
         elif utils.contains(field_type, ("char", "text", "character", "clob")):
             return CharField
         else:
@@ -527,7 +536,7 @@ class Migration:
         elif self.schema and self.old_schema:
             if self.old_schema.name != self.schema.name:
                 sqls.append(
-                    f"ALTER TABLE {type.quote(self.old_schema.name)} RENAME {type.quote(self.schema.name)}"
+                    f"ALTER TABLE {type.quote(self.old_schema.name)} RENAME TO {type.quote(self.schema.name)}"
                 )
             for i in self.drop_indexes:
                 if type == type.MYSQL:
@@ -560,7 +569,7 @@ class Migration:
                     )
                 elif type == type.MYSQL:
                     sqls.append(
-                        f"ALTER TABLE {type.quote(self.schema.name)} MODIFY {type.quote(f.name)} {f.type}"
+                        f"ALTER TABLE {type.quote(self.schema.name)} MODIFY {f.to_sql(type=type)}"
                     )
                 else:
                     sqls.append(
@@ -649,53 +658,45 @@ class SQLExpression(SQLMarker):
         default_factory=list
     )
 
+    def _extend(self, op: Operator, other: typing.Any) -> SQLExpression:
+        """Return a new expression, so a shared one is never changed by its users"""
+        return self.__class__(field=self.field, values=[*self.values, (op, other)])
+
     def __eq__(self, other: typing.Any) -> SQLExpression:  # type: ignore[override]
-        self.values.append((self.Operator.EQ, other))
-        return self
+        return self._extend(self.Operator.EQ, other)
 
     def __gt__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.GT, other))
-        return self
+        return self._extend(self.Operator.GT, other)
 
     def __lt__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.LT, other))
-        return self
+        return self._extend(self.Operator.LT, other)
 
     def __ge__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.GE, other))
-        return self
+        return self._extend(self.Operator.GE, other)
 
     def __le__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.LE, other))
-        return self
+        return self._extend(self.Operator.LE, other)
 
     def __ne__(self, other: object) -> SQLExpression:  # type: ignore[override]
-        self.values.append((self.Operator.NE, other))
-        return self
+        return self._extend(self.Operator.NE, other)
 
     def __add__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.ADD, other))
-        return self
+        return self._extend(self.Operator.ADD, other)
 
     def __sub__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.SUB, other))
-        return self
+        return self._extend(self.Operator.SUB, other)
 
     def __mul__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.MUL, other))
-        return self
+        return self._extend(self.Operator.MUL, other)
 
     def __truediv__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.DIV, other))
-        return self
+        return self._extend(self.Operator.DIV, other)
 
     def __and__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.AND, other))
-        return self
+        return self._extend(self.Operator.AND, other)
 
     def __or__(self, other: object) -> SQLExpression:
-        self.values.append((self.Operator.OR, other))
-        return self
+        return self._extend(self.Operator.OR, other)
 
     def to_sql(self, type: Database.Type = Database.Type.MYSQL) -> str:
         assert self.field
@@ -709,6 +710,12 @@ class SQLExpression(SQLMarker):
                     sql += f" {op.value} ({', '.join(self._parse(v, type=type) for v in value)})"
             elif op == self.Operator.LK:
                 sql += f" {op.value} :{self.mark(value)}"
+            elif (
+                op in (self.Operator.EQ, self.Operator.NE)
+                and not isinstance(value, (Field, SQLMarker))
+                and self.field.to_database(value) is None
+            ):
+                sql += " IS NULL" if op == self.Operator.EQ else " IS NOT NULL"
             elif isinstance(value, SQLExpression):
                 sql = f"({sql}) {op.value} ({self._parse(value, type=type)})"
             else:
@@ -751,8 +758,10 @@ class BaseSQLBuilder(SQLMarker):
 @dataclasses.dataclass
 class Crud(BaseSQLBuilder):
     schema: typing.Optional[Schema] = None
-    _where: typing.Optional[SQLExpression] = None
-    _raw_where: str = ""
+    # (is_and, expression or raw sql), combined from left to right
+    _conditions: typing.List[typing.Tuple[bool, typing.Union[SQLExpression, str]]] = (
+        dataclasses.field(default_factory=list)
+    )
     _limit: int = 0
     _offset: int = 0
     _order_by: typing.List[typing.Union[Field, SQLExpression]] = dataclasses.field(
@@ -778,15 +787,13 @@ class Crud(BaseSQLBuilder):
         raw="",
         is_and=True,
     ) -> CRUD_TV:
-        if conditions:
-            _where = reduce(lambda c1, c2: c1 & c2 if is_and else c1 | c2, conditions)
-            if self._where:
-                self._where = self._where & _where
-            else:
-                self._where = _where
-        elif raw:
-            self._raw_where = raw
+        """Combine every condition with all previous ones by AND, or OR if not is_and
 
+        where(a).where(b, is_and=False).where(c) -> (a OR b) AND c
+        """
+        self._conditions.extend((is_and, c) for c in conditions)
+        if raw:
+            self._conditions.append((is_and, raw))
         return self
 
     def select(self: CRUD_TV, *fields: Field) -> CRUD_TV:
@@ -835,7 +842,31 @@ class Crud(BaseSQLBuilder):
         return self
 
     def to_sql(self, type: Database.Type = Database.Type.MYSQL) -> str:
-        return self.to_select_sql(type=type)[:-1]
+        """For subquery, share the outer builder's vars"""
+        return self._build_select_sql(type=type)[:-1]
+
+    def _reset_vars(self) -> None:
+        """Every build starts with empty vars, so one chain can be executed many times"""
+        self._vars = {}
+        self._var_index = self.ID()
+
+    def _build_where_sql(self, type: Database.Type) -> str:
+        where = ""
+        for is_and, condition in self._conditions:
+            if isinstance(condition, SQLExpression):
+                condition = condition.sync(self).to_sql(type=type)
+            if where:
+                where = f"({where}) {'AND' if is_and else 'OR'} ({condition})"
+            else:
+                where = condition
+        return f" WHERE {where}" if where else ""
+
+    def _check_no_select_clauses(self) -> None:
+        """Refuse instead of silently writing more rows than expected"""
+        if self._limit or self._offset or self._order_by:
+            raise exception.OperationException(
+                "limit/offset/order_by not supported in update/delete"
+            )
 
     def to_select_sql(
         self,
@@ -844,12 +875,24 @@ class Crud(BaseSQLBuilder):
         fields: typing.Iterable[Field] = tuple(),
         ignore_fields: typing.Iterable[Field] = tuple(),
     ) -> str:
+        self._reset_vars()
+        return self._build_select_sql(
+            count=count, type=type, fields=fields, ignore_fields=ignore_fields
+        )
+
+    def _build_select_sql(
+        self,
+        count=False,
+        type: Database.Type = Database.Type.MYSQL,
+        fields: typing.Iterable[Field] = tuple(),
+        ignore_fields: typing.Iterable[Field] = tuple(),
+    ) -> str:
         assert self.schema
 
-        self._selected_fields.extend(fields)
+        selected_fields = [*self._selected_fields, *fields]
         if not count:
             _ignore_fields = {f.name for f in ignore_fields}
-            sql = f"SELECT {', '.join(f'{type.quote(f.name)}' for f in self._selected_fields or self.schema.fields if f.name not in _ignore_fields)} FROM {type.quote(self.schema.name)}"
+            sql = f"SELECT {', '.join(f'{type.quote(f.name)}' for f in selected_fields or self.schema.fields if f.name not in _ignore_fields)} FROM {type.quote(self.schema.name)}"
         else:
             sql = f"SELECT COUNT(*) FROM {type.quote(self.schema.name)}"
         if type == type.MYSQL:
@@ -870,10 +913,7 @@ class Crud(BaseSQLBuilder):
                 raise exception.OperationException(
                     "For PostgreSQL - index hints not supported"
                 )
-        if self._where:
-            sql += f" WHERE {self._where.sync(self).to_sql(type=type)}"
-        elif self._raw_where:
-            sql += f" WHERE {self._raw_where}"
+        sql += self._build_where_sql(type)
         if not count:
             if self._order_by:
                 _order_by_sql = ", ".join(
@@ -911,9 +951,10 @@ class Crud(BaseSQLBuilder):
     def to_delete_sql(self, type: Database.Type = Database.Type.MYSQL):
         assert self.schema
 
+        self._check_no_select_clauses()
+        self._reset_vars()
         sql = f"DELETE from {type.quote(self.schema.name)}"
-        if self._where:
-            sql += f" WHERE {self._where.sync(self).to_sql(type=type)}"
+        sql += self._build_where_sql(type)
         return sql + ";"
 
     def to_update_sql(
@@ -923,18 +964,18 @@ class Crud(BaseSQLBuilder):
     ):
         assert self.schema
 
+        self._check_no_select_clauses()
+        self._reset_vars()
         fields = {f.model_name: f for f in self.schema.fields}
         _sqls = []
         for k, v in data.items():
+            column = type.quote(fields[k].name)
             if isinstance(v, SQLMarker):
-                _sqls.append(f"{type.quote(k)} = {v.sync(self).to_sql(type=type)}")
+                _sqls.append(f"{column} = {v.sync(self).to_sql(type=type)}")
             else:
-                _sqls.append(
-                    f"{type.quote(k)} = :{self.mark(fields[k].to_database(v))}"
-                )
+                _sqls.append(f"{column} = :{self.mark(fields[k].to_database(v))}")
         sql = f"UPDATE {type.quote(self.schema.name)} SET {', '.join(_sqls)}"
-        if self._where:
-            sql += f" WHERE {self._where.sync(self).to_sql(type=type)}"
+        sql += self._build_where_sql(type)
         return sql + ";"
 
 
@@ -998,7 +1039,7 @@ class Insert(BaseSQLBuilder):
                     update_value_sql.append(f"{k} = EXCLUDED.{k}")
             sql += _sql + ", ".join(update_value_sql)
         if type == type.POSTGRES:
-            sql += f" RETURNING {self.schema.primary_field.name}"
+            sql += f" RETURNING {type.quote(self.schema.primary_field.name)}"
         return sql + ";"
 
 

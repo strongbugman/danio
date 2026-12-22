@@ -43,7 +43,7 @@ def find_classes(
                 else:
                     modules.append(import_module(next_path))
             if len(package_paths) > 0:
-                models.union(find_classes(cls, package_paths))
+                models.update(find_classes(cls, package_paths))
     # get and sift ant class obj from modules
     for module in modules:
         for _name, obj in inspect.getmembers(module):

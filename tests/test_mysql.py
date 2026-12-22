@@ -878,3 +878,96 @@ async def test_manage():
     for m in danio.manage.get_models(["tests.test_mysql"]):
         await danio.manage.write_model_hints(db, m)
         await danio.manage.show_model_define(db, m.schema.name)
+
+
+@pytest.mark.asyncio
+async def test_change_type_keeps_column_attributes():
+    @danio.model
+    class Ticket(BaseModel):
+        id: typing.Annotated[
+            int, danio.BigIntField(primary=True, auto_increment=True)
+        ] = 0
+        amount: typing.Annotated[int, danio.BigIntField(comment="it's a \\ KEEP")] = 0
+
+    await db.execute(
+        "CREATE TABLE `ticket` (`id` int NOT NULL AUTO_INCREMENT,"
+        " `amount` int NOT NULL COMMENT 'it''s old', PRIMARY KEY (`id`));"
+    )
+    old_schema = await Ticket.get_db_schema(db)
+    migration = Ticket.schema - old_schema
+    assert len(migration.change_type_fields) == 2
+
+    async def columns():
+        return {
+            r[0]: (r[1].split("(")[0], r[2], r[3], r[4])
+            for r in await db.fetch_all(
+                "SELECT column_name, column_type, is_nullable, extra, column_comment"
+                " FROM information_schema.columns"
+                f" WHERE table_schema = '{db_name}' AND table_name = 'ticket';"
+            )
+        }
+
+    await db.execute(migration.to_sql())
+    assert await columns() == {
+        "id": ("bigint", "NO", "auto_increment", ""),
+        "amount": ("bigint", "NO", "", "it's a \\ KEEP"),
+    }
+    await db.execute((~migration).to_sql())
+    assert await columns() == {
+        "id": ("int", "NO", "auto_increment", ""),
+        "amount": ("int", "NO", "", "it's old"),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "column,name,type_,not_null,comment",
+    [
+        ("`a` int NOT NULL COMMENT 'API KEY'", "a", "int", True, "API KEY"),
+        ("`a` int NOT NULL COMMENT 'PRIMARY KEY'", "a", "int", True, "PRIMARY KEY"),
+        ("`a` int NOT NULL COMMENT 'FOREIGN KEY'", "a", "int", True, "FOREIGN KEY"),
+        ("`API_KEY` int NOT NULL", "API_KEY", "int", True, ""),
+        (
+            "`a` int NULL COMMENT 'NOT NULL, AUTO_INCREMENT'",
+            "a",
+            "int",
+            False,
+            "NOT NULL, AUTO_INCREMENT",
+        ),
+        ("`a` int NOT NULL COMMENT 'see `id` x'", "a", "int", True, "see `id` x"),
+        (
+            "`a` longtext NOT NULL COMMENT 'data' CHECK (json_valid(`a`))",
+            "a",
+            "longtext",
+            True,
+            "data",
+        ),
+    ],
+)
+async def test_get_db_schema_parses_column(column, name, type_, not_null, comment):
+    @danio.model
+    class Parsed(BaseModel):
+        pass
+
+    key = f"`{name}`(9)" if type_ == "longtext" else f"`{name}`"
+    await db.execute(
+        f"CREATE TABLE `parsed` (`id` int NOT NULL AUTO_INCREMENT, {column},"
+        f" PRIMARY KEY (`id`), UNIQUE KEY `uk` ({key}, `id`),"
+        f" KEY `idx` ({key}) COMMENT 'not `id` UNIQUE',"
+        f" CONSTRAINT `filled` CHECK (`{name}` <> 7));"
+    )
+    schema = await Parsed.get_db_schema(db)
+    assert [f.name for f in schema.fields] == ["id", name]
+    assert schema.primary_field.name == "id"
+    assert schema.primary_field.auto_increment
+    field = schema.fields[1]
+    assert field.type.split("(")[0] == type_
+    assert (field.not_null, field.auto_increment, field.comment) == (
+        not_null,
+        False,
+        comment,
+    )
+    assert [(i.name, i.unique, [f.name for f in i.fields]) for i in schema.indexes] == [
+        ("uk", True, [name, "id"]),
+        ("idx", False, [name]),
+    ]

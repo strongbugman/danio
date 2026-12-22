@@ -650,3 +650,25 @@ async def test_manage():
     for m in danio.manage.get_models(["tests.test_postgres"]):
         await danio.manage.write_model_hints(db, m)
         await danio.manage.show_model_define(db, m.schema.name)
+
+
+@pytest.mark.asyncio
+async def test_custom_primary_key_name():
+    @danio.model
+    class Ticket(danio.Model):
+        id: int = 0
+        uid: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
+        name: typing.Annotated[str, danio.CharField(comment="it's name")] = ""
+
+    Ticket.schema.fields = [f for f in Ticket.schema.fields if f.name != "id"]
+    for sql in Ticket.schema.to_sql(type=db.type).split(";"):
+        if sql:
+            await db.execute(sql + ";")
+    # asyncpg and aiopg
+    for i, database in enumerate((db, db2)):
+        ticket = await Ticket(name="a").create(database=database)
+        assert ticket.uid == i * 3 + 1
+        tickets = await Ticket.bulk_create(
+            [Ticket(name="b"), Ticket(name="c")], database=database
+        )
+        assert [t.uid for t in tickets] == [i * 3 + 2, i * 3 + 3]

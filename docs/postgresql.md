@@ -32,6 +32,8 @@ class BasePostgreSQLModel(danio.Model):
     id: int = danio.field(danio.IntField, primary=True, type="serial", comment="primary key")
 ```
 
+The primary field can have any name, its value will be set to the instance after `create` and `bulk_create`.
+
 ## Field Type
 
 For PostgreSQL we may need change danio's field type define, like `timestamp`:

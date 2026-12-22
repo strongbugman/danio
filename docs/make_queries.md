@@ -49,7 +49,7 @@ async def save(
 
 ### refetch
 
-refetch instance data from database by primary key
+refetch instance data from database by primary key. With `fields`, only those fields will be refreshed. If the row does not exist any more, `danio.exception.NotFound` will be raised
 
 ```python
 async def refetch(
@@ -82,12 +82,12 @@ await Cat(id=1).delete()
 
 All query method support `database` param, if not set danio will call `cls.get_database` to obtain one database instance.And we can pass a database with transaction, eg:
 ```python
-db = Cat.get_database(danio.Operation.UPDATE, Cat.table_name)
+db = Cat.get_database(danio.Operation.UPDATE)
 async with db.transaction():
     cat = await Cat.where(Cat.id == 1, database=db).for_update().fetch_one()
     if cat:
         cat.name += "_updated"
-        await cat.save()
+        await cat.save(database=db)
 ```
 
 All query method with model layer(interact with model instance), support `fields` param, means only those fields will be select, insert or update, eg:
@@ -108,10 +108,16 @@ def where(
     cls: typing.Type[MODEL_TV],
     *conditions: SQLExpression,
     database: typing.Optional[Database] = None,
-    fields: typing.Sequence[Field] = tuple(),
     raw="",
     is_and=True,
-) -> Crud[MODEL_TV]
+) -> SqlChain[MODEL_TV]
+```
+
+One chain can be executed many times:
+```python
+chain = Cat.where(Cat.age > 1)
+count = await chain.fetch_count()
+cats = await chain.fetch_all()
 ```
 
 ### Read(Model layer)
@@ -119,7 +125,8 @@ def where(
 Get instance or raw data back from database:
 
 * where().fetch_all - select all matched data and return a list of model instance
-* where().fetch_one - select first matched data and return one model instance
+* where().fetch_one - select first matched data and return one model instance, or `None`
+* where().must_fetch_one - like `fetch_one`, but raise `danio.exception.NotFound` if no data matched
 
 eg:
 ```python
@@ -153,9 +160,9 @@ Except `fetch_all`, `fetch_one`, there are raw sql operation method(without mode
 
     `def for_update(self: CRUD_TV) -> CRUD_TV`
 
-* for_select - select with `SHARE` lock
+* for_share - select with `SHARE` lock
 
-    `def for_select(self: CRUD_TV) -> CRUD_TV`
+    `def for_share(self: CRUD_TV) -> CRUD_TV`
 
 * use_index - select with index hints
 
@@ -190,6 +197,8 @@ print(count)  # will be 0
 await Cat.where().update(name="all_updated")
 ```
 
+`update` and `delete` do not support `limit`, `offset` and `order_by`, `danio.exception.OperationException` will be raised.
+
 eg:
 ```python
 await Cat.where().offset(20).limit(10).fetch_all()
@@ -197,6 +206,14 @@ await Cat.where().order_by(Cat.name, asc=False).fetch_all()
 await Cat.where().for_update().fetch_all()
 await Cat.where().for_share().fetch_all()
 ```
+
+### Raw Condition
+
+`raw` works for select, update and delete. It is combined with other conditions by `AND`, or by `OR` if `is_and=False`:
+```python
+await Cat.where(Cat.id > 10, raw="age = 1 OR age = 2").delete()  # id > 10 and (age = 1 or age = 2)
+```
+`raw` is not escaped, never put user input in it.
 
 ### Where Condition
 
@@ -224,6 +241,8 @@ Danio support simple expressions for now:
 * <=
 * !=
 
+Compare with `None` by `==` or `!=` will be `IS NULL` or `IS NOT NULL`. `JsonField` is an exception, it stores `None` as json `null`, so it is compared with that value.
+
 Danio also support sql `like` and `contain` condition, eg:
 ```python
 await Cat.where(Cat.id.contains([1, 2, 3])).fetch_all()
@@ -241,5 +260,20 @@ And we can combine multiple condition by `where chain`, eg:
 ```python
 await Cat.where(Cat.id > 10, Cat.id < 20).fetch_all()  # 10 < id < 20
 await Cat.where(Cat.id > 10).where(Cat.id < 20).fetch_all()  # 10 < id < 20
+await Cat.where(Cat.id < 10, Cat.id > 20, is_and=False).fetch_all()  # id < 10 or id > 20
 await Cat.where(Cat.id < 10).where(Cat.id > 20, is_and=False).fetch_all()  # id < 10 or id > 20
+```
+
+With `is_and=False`, every condition in this `where` call is combined with **all previous conditions** by `OR`, from left to right. Use `|` to group conditions:
+```python
+Cat.where(a).where(b, is_and=False).where(c)  # (a or b) and c
+Cat.where(a).where(b, c, is_and=False)  # a or b or c
+Cat.where(a).where(b | c)  # a and (b or c)
+```
+
+An expression is never changed after creation, so it can be shared, and the result of `&` or `|` must be used:
+```python
+adult = Cat.age >= 2
+await Cat.where(adult, Cat.name == "dangdang").fetch_all()
+await Cat.where(adult).fetch_all()  # only `age` >= 2
 ```

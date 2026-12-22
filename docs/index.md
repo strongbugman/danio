@@ -14,21 +14,22 @@ Designed with modern developers in mind, Danio aims to make database interaction
 
 ## ✨ Features
 
-*   **⚡ Async First**: Built from the ground up for `asyncio` using standard async/await paradigms.
-*   **📦 Dataclasses Core**: Leverages Python's native `dataclasses` for clean, lightweight model schemas.
-*   **🛡️ Type-Safety**: 100% type hints everywhere. Auto-generated stubs (`Danio Hints`) ensure flawless IDE autocompletion.
-*   **🧠 Prevent Out-Of-Memory**: Designed with memory limits in mind, allowing easy customization of Fields and Model serialization.
-*   **🚀 Comprehensive CRUD**: Simple query-chaining, transaction support, connection-pooling, and table locks.
-*   **🔔 Lifecycle Signals**: Built-in hooks like `before_create`, `after_create`, `before_update`, etc.
-*   **🔋 Advanced DB Operations**: Bulk creation, bulk deletion, atomic updates, and seamless `UPSERT` / `get_or_create`.
-*   **🚧 Schema Migrations**: Practical helper scripts to assist with standard SQL table schema migrations.
-*   **🔌 Multi-Engine Support**: Out-of-the-box support for **MySQL**, **Postgres**, and **SQLite**.
+* **⚡ Async First**: Built from the ground up for `asyncio` using standard async/await paradigms.
+* **📦 Dataclasses Core**: Leverages Python's native `dataclasses` for clean, lightweight model schemas.
+* **🛡️ Type-Safety**: 100% type hints everywhere. Auto-generated stubs (`Danio Hints`) ensure flawless IDE autocompletion.
+* **🧠 Prevent Out-Of-Memory**: Designed with memory limits in mind, allowing easy customization of Fields and Model serialization.
+* **🚀 Comprehensive CRUD**: Simple query-chaining, transaction support, connection-pooling, and table locks.
+* **🔔 Lifecycle Signals**: Built-in hooks like `before_create`, `after_create`, `before_update`, etc.
+* **🔋 Advanced DB Operations**: Bulk creation, bulk deletion, atomic updates, and seamless `UPSERT` / `get_or_create`.
+* **🚧 Schema Migrations**: Practical helper scripts to assist with standard SQL table schema migrations.
+* **🔌 Multi-Engine Support**: Out-of-the-box support for **MySQL**, **Postgres**, and **SQLite**.
 
 ---
 
 ## ⚙️ Installation
 
-Install via pip:
+Python 3.9+ is required. Install via pip:
+
 ```bash
 pip install danio
 ```
@@ -106,7 +107,7 @@ class User(danio.Model):
             raise danio.ValidateException("Name cannot be empty!")
 
     @classmethod
-    def get_database(cls, operation: danio.Operation, table: str, *args, **kwargs) -> danio.Database:
+    def get_database(cls, operation: danio.Operation, *args, **kwargs) -> danio.Database:
         return db
 
 # 3. Perform Asynchronous CRUD Operations
@@ -117,7 +118,7 @@ async def main():
 
     # ---- Read (Type-safe Queries) ----
     user = await User.where(User.NAME == "batman").fetch_one()
-    
+
     # ---- Update ----
     user.gender = User.Gender.MALE
     await user.save()
@@ -146,6 +147,7 @@ async def main():
 We use **[Ruff](https://github.com/astral-sh/ruff)** for extremely fast linting and formatting.
 
 To format and check your code quality before submitting a PR:
+
 ```bash
 # Check code style and run static checks
 make lint

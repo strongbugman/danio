@@ -15,10 +15,10 @@ class PostgresConnection(aiopg.AiopgConnection):
             cursor = await self._connection.cursor()
             try:
                 await cursor.execute(_query, args)
-                if "RETURNING id" in _query:
-                    lastrowid = (await cursor.fetchall())[-1][0]
-                else:
-                    lastrowid = 0
+                lastrowid = 0
+                if "RETURNING " in _query and cursor.description:
+                    rows = await cursor.fetchall()
+                    lastrowid = rows[-1][0] if rows else 0
                 return lastrowid, cursor.rowcount
             finally:
                 cursor.close()

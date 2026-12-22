@@ -7,14 +7,13 @@ name = "danio"
 version = "0.6.3"
 description = "ORM for asyncio world by dataclass"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = {text = "BSD-3-Clause"}
 authors = [
     {name = "strongbugman", email = "strongbugman@gmail.com"}
 ]
 classifiers = [
     "Environment :: Console",
-    "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -51,7 +50,7 @@ include = ["danio*"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py38"
+target-version = "py39"
 exclude = [
     "tests/test_mysql.py",
     "tests/test_postgres.py",
@@ -68,9 +67,9 @@ ignore = [
     "N801",  # allow class_property/cached_property decorators to be lowercase
     "N802",  # allow uppercase function helper V()
     "N818",  # keep existing public Exception class names for API backward-compatibility
-    "UP006", # keep typing.List/Dict for Python 3.8 compatibility
-    "UP007", # keep typing.Optional/Union for Python 3.8 compatibility
-    "UP045", # keep typing.Optional/Union for Python 3.8 compatibility
+    "UP006", # keep typing.List/Dict, the style used across the codebase
+    "UP007", # keep typing.Optional/Union, the style used across the codebase
+    "UP045", # keep typing.Optional/Union, the style used across the codebase
 ]
 
 [tool.ruff.format]

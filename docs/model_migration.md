@@ -20,18 +20,20 @@ Support migrate action for now:
 * modify field type
 * add/drop table index
 
+For MySQL, modifying field type keeps `NOT NULL`, `AUTO_INCREMENT` and `COMMENT` of the field. SQLite do not support modifying field type, `danio.exception.OperationException` will be raised.
+
 The example migration sql file(change field `data` type from `TEXT` to `VARCHAR(255)`):
 
 2022_02_28_08_43_00_up.sql:
 ```sql
 USE `test`;
-ALTER TABLE `log` MODIFY `data` VARCHAR(255);
+ALTER TABLE `log` MODIFY `data` VARCHAR(255) NOT NULL  COMMENT '';
 ```
 
 2022_02_28_08_43_00_down.sql:
 ```sql
 USE `test`;
-ALTER TABLE `log` MODIFY `data` TEXT;
+ALTER TABLE `log` MODIFY `data` TEXT NOT NULL  COMMENT '';
 ```
 
 ## Get Code Models
@@ -41,4 +43,4 @@ ALTER TABLE `log` MODIFY `data` TEXT;
 def get_models(paths: typing.List[str]) -> typing.List[typing.Type[Model]]
 ```
 
-This function will find and return all model except abstracted.
+This function will find and return all model except abstracted, nested packages are included.

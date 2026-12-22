@@ -18,3 +18,4 @@ nav:
   - PostgreSQL: 'postgresql.md'
   - SQLite: 'sqlite.md'
   - Tips: 'tips.md'
+  - Changelog: 'changelog.md'
