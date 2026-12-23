@@ -36,6 +36,12 @@ pip install danio
 
 *Note: Depending on your database of choice, you should install corresponding async drivers (e.g., `aiomysql`, `asyncpg`, or `aiosqlite`).*
 
+For MySQL, `aiomysql` 0.3.2 does not work with PyMySQL 1.2.1+ ([aiomysql#1080](https://github.com/aio-libs/aiomysql/issues/1080)), so limit the PyMySQL version:
+
+```bash
+pip install aiomysql "PyMySQL<1.2.1"
+```
+
 ---
 
 ## 📖 Documentation
