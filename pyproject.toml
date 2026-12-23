@@ -32,6 +32,8 @@ test = [
     "pytest-asyncio>=0.18.0",
     "pytest-cov>=2.5.1",
     "aiomysql>=0.1.1",
+    # aiomysql 0.3.2 uses internals removed since PyMySQL 1.2.1, see aio-libs/aiomysql#1080
+    "PyMySQL<1.2.1",
     "mypy>=0.910",
     "ruff>=0.1.0",
     "types-PyMySQL>=1.0.2",
