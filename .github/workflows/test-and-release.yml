@@ -49,6 +49,7 @@ jobs:
       uses: astral-sh/setup-uv@v5
       with:
         enable-cache: true
+        cache-dependency-glob: pyproject.toml
         # uv provides versions which setup-python lacks on newer runner images
         python-version: ${{ matrix.python-version }}
 
@@ -88,6 +89,7 @@ jobs:
       uses: astral-sh/setup-uv@v5
       with:
         enable-cache: true
+        cache-dependency-glob: pyproject.toml
 
     - name: Check version and Auto-Tag
       id: auto_tag
