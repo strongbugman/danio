@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-24)
+
+Please check "Behavior changes" before upgrading from 0.7.0.
 
 ### Features
 
