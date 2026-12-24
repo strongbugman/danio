@@ -10,7 +10,7 @@ export POSTGRES_PORT ?= 5432
 
 version = $(shell python3 -c 'import re; print(re.search(r"version\s*=\s*\"([^\"]+)\"", open("pyproject.toml").read()).group(1))')
 
-.PHONY: install lint format test tag pypi_release github_release release clean
+.PHONY: install lint format test docs tag pypi_release github_release release clean
 
 install:
 	uv sync --all-extras
@@ -33,5 +33,8 @@ test: install
 test-all: install
 	uv run --with nox --with nox-uv nox
 
+docs: install
+	uv run mkdocs build --strict
+
 clean:
-	rm -rf .eggs *.egg-info dist build .pytest_cache .coverage .ruff_cache .venv
+	rm -rf .eggs *.egg-info dist build site .pytest_cache .coverage .ruff_cache .venv

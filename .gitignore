@@ -11,6 +11,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+site/
 
 # Local configuration / Environment variables
 .env

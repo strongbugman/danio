@@ -151,6 +151,6 @@ make test
 
 ## 📄 License
 
-Danio is open-sourced software licensed under the [BSD 3-Clause License](LICENSE).
+Danio is open-sourced software licensed under the [BSD 3-Clause License](https://github.com/strongbugman/danio/blob/main/LICENSE).
 
 `danio/_databases` is based on [databases](https://github.com/encode/databases), Copyright © 2019, Encode OSS Ltd, licensed under the [BSD 3-Clause License](https://github.com/strongbugman/danio/blob/main/danio/_databases/LICENSE.md).

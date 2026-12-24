@@ -88,6 +88,38 @@ jobs:
         fail_ci_if_error: false
         token: ${{ secrets.CODECOV_TOKEN }}
 
+  docs:
+    name: Build and Deploy Documentation
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: docs-${{ github.ref }}
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # gh-pages is needed to add a commit on it
+        fetch-depth: 0
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+        cache-dependency-glob: pyproject.toml
+        python-version: "3.11"
+
+    - name: Build documentation
+      run: make docs
+
+    - name: Deploy to gh-pages
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        uv run mkdocs gh-deploy --strict
+
   release:
     name: Auto-Tag and Publish
     needs: test
