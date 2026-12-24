@@ -1015,3 +1015,29 @@ async def test_get_db_schema_of_existing_table(caplog):
         schema = await Existing.get_db_schema(db)
         assert [i.name for i in schema.indexes] == ["idx"]
         assert "lower_idx" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_json_field_storage():
+    @danio.model
+    class JsonDoc(danio.Model):
+        table_name: typing.ClassVar[str] = "json_doc"
+        id: typing.Annotated[int, danio.IntField(primary=True, auto_increment=True, type="int")] = 0
+        text: typing.Annotated[typing.Any, danio.JsonField(not_null=False, default=None)] = None
+        data: typing.Annotated[typing.Any, danio.JsonField(type="json", not_null=False, default=None)] = None
+
+    await db.execute(JsonDoc.schema.to_sql(type=db.type))
+    value = {"k": "日本語😀"}
+    docs = [JsonDoc(text=v, data=v) for v in (value, None)]
+    for doc in docs:
+        await doc.create(database=db)
+    rows = await db.fetch_all("SELECT text FROM json_doc ORDER BY id")
+    assert [r[0] for r in rows] == ['{"k": "日本語😀"}', None]
+    for field in (JsonDoc.text, JsonDoc.data):
+        assert await JsonDoc.where(field == None, database=db).fetch_count() == 1
+    # CASE with NULL
+    docs[0].text = docs[0].data = None
+    docs[1].text = docs[1].data = value
+    await JsonDoc.bulk_update(docs, database=db)
+    docs = await JsonDoc.where(database=db).order_by(JsonDoc.id).fetch_all()
+    assert [(d.text, d.data) for d in docs] == [(None, None), (value, value)]

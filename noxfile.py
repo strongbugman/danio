@@ -4,7 +4,7 @@ import nox
 nox.options.default_venv_backend = "uv"
 nox.options.sessions = ["tests"]
 
-@nox.session(python=["3.9", "3.10", "3.11", "3.12"])
+@nox.session(python=["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"])
 def tests(session: nox.Session) -> None:
     """Run linting, formatting, typechecking, and unit tests for each Python version."""
     # 1. Install editable package with test dependencies plus static analysis tools

@@ -1,4 +1,7 @@
+import ast
 import asyncio
+import importlib
+import itertools
 import sqlite3
 import typing
 import uuid
@@ -163,9 +166,11 @@ async def test_none_condition(db, animals):
     await animals[0].save(database=db)
     assert await Animal.where(Animal.NOTE == None, database=db).fetch_count() == 2  # noqa: E711
     assert await Animal.where(Animal.NOTE != None, database=db).fetch_count() == 1  # noqa: E711
-    # JsonField saves None as json null, not as sql NULL
+    # JsonField saves None as json null if the column can't be NULL
     json_field = danio.JsonField(name="data")
     assert "IS NULL" not in (json_field == None).to_sql()  # noqa: E711
+    json_field = danio.JsonField(name="data", not_null=False)
+    assert "IS NULL" in (json_field == None).to_sql()  # noqa: E711
 
 
 def test_shared_annotated_alias():
@@ -496,3 +501,169 @@ def test_compare_type(type1, type2, same):
         for t in (type1, type2)
     )
     assert bool((new - old).change_type_fields) is not same
+
+
+@danio.model
+class Doc(danio.Model):
+    id: typing.Annotated[
+        int, danio.IntField(primary=True, auto_increment=True, type="INTEGER")
+    ] = 0
+    data: typing.Annotated[
+        typing.Any, danio.JsonField(type="TEXT", not_null=False, default=None)
+    ] = None
+    required: typing.Annotated[
+        typing.Any, danio.JsonField(type="TEXT", default=None)
+    ] = None
+
+
+@pytest.mark.asyncio
+async def test_json_field_storage(db):
+    await db.execute(Doc.schema.to_sql(type=SQLITE))
+    values = [None, {"k": "日本語😀"}, [], 0, "", False]
+    for value in values:
+        await Doc(data=value, required=value).create(database=db)
+    rows = await db.fetch_all("SELECT data, required FROM doc ORDER BY id")
+    assert [r[0] for r in rows] == [None, '{"k": "日本語😀"}', "[]", "0", '""', "false"]
+    assert rows[0][1] == "null"
+    docs = await Doc.where(database=db).order_by(Doc.id).fetch_all()
+    assert [d.data for d in docs] == values
+    assert [d.required for d in docs] == values
+    assert await Doc.where(Doc.data == None, database=db).fetch_count() == 1  # noqa: E711
+    assert await Doc.where(Doc.data != None, database=db).fetch_count() == 5  # noqa: E711
+    # update
+    docs[1].data = None
+    await docs[1].save(database=db)
+    docs[2].data = None
+    docs[3].data = {"n": 1}
+    await Doc.bulk_update(docs[2:4], database=db)
+    rows = await db.fetch_all("SELECT data FROM doc ORDER BY id")
+    assert [r[0] for r in rows[:4]] == [None, None, None, '{"n": 1}']
+    # values stored by old versions
+    await db.execute("UPDATE doc SET data = 'null' WHERE id = 1")
+    await db.execute("""UPDATE doc SET data = '"\\u65e5"' WHERE id = 2""")
+    docs = await Doc.where(database=db).order_by(Doc.id).fetch_all()
+    assert [d.data for d in docs[:2]] == [None, "日"]
+
+
+def test_json_field_lone_surrogate():
+    # it can't be encoded by utf-8
+    field = danio.JsonField(name="data")
+    assert field.to_database("\ud83d") == '"\\ud83d"'
+    assert field.to_python(field.to_database("\ud83d")) == "\ud83d"
+
+
+@pytest.mark.parametrize("type_", [MYSQL, POSTGRES, SQLITE])
+def test_add_nullable_json_field(type_):
+    old = danio.Schema(name="t", fields=[])
+    new = danio.Schema(
+        name="t", fields=[danio.JsonField(name="a", not_null=False, default=None)]
+    )
+    assert "DEFAULT NULL" in (new - old).to_sql(type=type_)
+
+
+FIELDS = """    id: typing.Annotated[int, danio.IntField(primary=True, type="INTEGER")] = 0
+    name: typing.Annotated[str, danio.CharField(comment="a\\nb")] = ""
+"""
+HINT_MODELS = {
+    "Plain": f"class Plain(danio.Model):\n{FIELDS}",
+    "Documented": f'''class Documented(danio.Model):
+    """说明
+
+    second line
+    """
+
+{FIELDS}''',
+    "NoBlank": f'''class NoBlank(danio.Model):
+    """doc"""
+{FIELDS}''',
+    "Wide": f"class Wide(\n    danio.Model,\n):  # wide\n    # comment of id\n{FIELDS}",
+    "DocOnly": '''class DocOnly(Plain):
+    """doc only"""
+''',
+    "OneLine": "class OneLine(Plain): pass\n",
+    "Decorated": f"""class Decorated(danio.Model):
+    @property
+    def x(self):
+        return 1
+
+{FIELDS}""",
+    "Nested": f"""class Nested(danio.Model):
+    @danio.model
+    class Inner(danio.Model):
+{FIELDS.replace("    id", "        id").replace("    name", "        name")}
+{FIELDS}""",
+}
+hint_module_no = itertools.count()
+
+
+def write_hint_module(tmp_path, monkeypatch, body):
+    name = f"danio_hint_models_{next(hint_module_no)}"
+    path = tmp_path / f"{name}.py"
+    path.write_text(f"import typing\n\nimport danio\n\n\n{body}", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return path, importlib.import_module(name)
+
+
+def get_hints(source, qualname):
+    """Return docstring of class and tables of its own hints"""
+    body = ast.parse(source).body
+    for name in qualname.split("."):
+        node = next(n for n in body if isinstance(n, ast.ClassDef) and n.name == name)
+        body = node.body
+    indent = " " * node.body[0].col_offset
+    end = node.end_lineno + 1  # the last line of hints is comment
+    return ast.get_docstring(node), [
+        line.split(": ")[1]
+        for line in source.splitlines()[node.lineno - 1 : end]
+        if line.startswith(f"{indent}# TABLE NAME")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_write_model_hints(db, tmp_path, monkeypatch):
+    path, module = write_hint_module(
+        tmp_path,
+        monkeypatch,
+        "\n\n".join(f"@danio.model\n{code}" for code in HINT_MODELS.values()),
+    )
+    original = path.read_text(encoding="utf-8")
+    models = {name: getattr(module, name) for name in HINT_MODELS}
+    models["Nested.Inner"] = module.Nested.Inner
+    # any order, any times
+    results = []
+    for names in (list(models), list(models), list(models)[::-1]):
+        for name in names:
+            await danio.manage.write_model_hints(db, models[name])
+        results.append(path.read_text(encoding="utf-8"))
+    assert results[0] == results[1] == results[2]
+    source = results[0]
+    for name, model in models.items():
+        doc, tables = get_hints(source, name)
+        assert doc == get_hints(original, name)[0], name
+        assert tables == [model.table_name], name
+    assert source.startswith("import typing\n")
+    assert source.count("# TABLE NAME") == len(models)
+    # comment of the field is not separated from it
+    assert "    # comment of id\n    id: " in source
+
+
+@pytest.mark.asyncio
+async def test_write_model_hints_moves_old_hints(db, tmp_path, monkeypatch):
+    flag = f"# {'-' * 20}Danio Hints{'-' * 20}"
+    path, module = write_hint_module(
+        tmp_path,
+        monkeypatch,
+        f'''@danio.model
+class Old(danio.Model):
+    {flag}
+    # TABLE NAME: old
+    ID: typing.ClassVar[danio.Field]
+    {flag}
+    """doc"""
+
+{FIELDS}''',
+    )
+    await danio.manage.write_model_hints(db, module.Old)
+    source = path.read_text(encoding="utf-8")
+    assert get_hints(source, "Old") == ("doc", ["old"])
+    assert source.count(flag) == 2

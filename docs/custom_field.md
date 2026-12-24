@@ -46,9 +46,11 @@ class JsonField(Field):
 
     default: typing.Any = dataclasses.field(default_factory=dict)
 
-    def to_python(self, value: str) -> typing.Any:
-        return json.loads(value)
+    def to_python(self, value: typing.Any) -> typing.Any:
+        return json.loads(value) if value else value
 
-    def to_database(self, value: typing.Any) -> str:
-        return json.dumps(value)
+    def to_database(self, value: typing.Any) -> typing.Optional[str]:
+        if value is None and not self.not_null:
+            return None
+        return json.dumps(value, ensure_ascii=False)
 ```

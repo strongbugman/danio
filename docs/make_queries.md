@@ -241,7 +241,7 @@ Danio support simple expressions for now:
 * <=
 * !=
 
-Compare with `None` by `==` or `!=` will be `IS NULL` or `IS NOT NULL`. `JsonField` is an exception, it stores `None` as json `null`, so it is compared with that value.
+Compare with `None` by `==` or `!=` will be `IS NULL` or `IS NOT NULL`. `JsonField` with `not_null=True`(default) is an exception, it stores `None` as json `null`, so it is compared with that value.
 
 Danio also support sql `like` and `contain` condition, eg:
 ```python

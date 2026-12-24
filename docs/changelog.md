@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+* Python 3.13 and 3.14 are tested.
+
+### Fixes
+
+* `write_model_hints()` wrote hints before the docstring, so the class lost its docstring. Now they are after it. Run it again to move the old hints.
+* `write_model_hints()` wrote hints to wrong place for the second and later models of a file in Python 3.13+. Hints written to the beginning of the file by old versions should be removed by hand.
+* `write_model_hints()` broke the source file if the class header has many lines, the class body is in the same line, or comment of a field has many lines.
+
+### Behavior changes
+
+* `JsonField` saves non-ASCII characters as they are, not as `\uXXXX`. Old data can still be read. But for text columns, comparing the whole value by `==` does not match old data with escaped characters. For MySQL, the column should be `utf8mb4` to save emoji.
+* `JsonField(not_null=False)` saves `None` as SQL `NULL`, not as json `null`, and `== None` is `IS NULL`. `JsonField` with default `not_null=True` is not changed. Old data is still read as `None`, but `== None` does not match it before it is updated:
+
+    ```sql
+    -- text column
+    UPDATE t SET data = NULL WHERE data = 'null';
+    -- PostgreSQL json/jsonb column
+    UPDATE t SET data = NULL WHERE data::text = 'null';
+    -- MySQL json column
+    UPDATE t SET data = NULL WHERE JSON_TYPE(data) = 'NULL';
+    ```
+
 ## 0.8.0 (2026-12-24)
 
 Please check "Behavior changes" before upgrading from 0.7.0.

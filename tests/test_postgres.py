@@ -726,3 +726,30 @@ async def test_get_db_schema_of_existing_table(conn, caplog):
     assert not await danio.manage.make_migration(
         conn, [Existing], "./tests/migrations"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conn", [db, db2])
+async def test_json_field_storage(conn):
+    @danio.model
+    class JsonDoc(danio.Model):
+        table_name: typing.ClassVar[str] = "json_doc"
+        id: typing.Annotated[int, danio.IntField(primary=True, auto_increment=True, type="serial")] = 0
+        text: typing.Annotated[typing.Any, danio.JsonField(not_null=False, default=None)] = None
+        data: typing.Annotated[typing.Any, danio.JsonField(type="jsonb", not_null=False, default=None)] = None
+
+    await conn.execute(JsonDoc.schema.to_sql(type=conn.type))
+    value = {"k": "日本語😀"}
+    docs = [JsonDoc(text=v, data=v) for v in (value, None)]
+    for doc in docs:
+        await doc.create(database=conn)
+    rows = await conn.fetch_all("SELECT text FROM json_doc ORDER BY id")
+    assert [r[0] for r in rows] == ['{"k": "日本語😀"}', None]
+    for field in (JsonDoc.text, JsonDoc.data):
+        assert await JsonDoc.where(field == None, database=conn).fetch_count() == 1
+    # CASE with NULL
+    docs[0].text = docs[0].data = None
+    docs[1].text = docs[1].data = value
+    await JsonDoc.bulk_update(docs, database=conn)
+    docs = await JsonDoc.where(database=conn).order_by(JsonDoc.id).fetch_all()
+    assert [(d.text, d.data) for d in docs] == [(None, None), (value, value)]

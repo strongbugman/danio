@@ -1,6 +1,8 @@
+import ast
 import inspect
 import logging
 import os
+import tokenize
 import typing
 from datetime import datetime
 
@@ -57,63 +59,119 @@ async def make_migration(
     return sql
 
 
+def _find_class(lines: typing.List[str], model_cls: typing.Type[Model]) -> ast.ClassDef:
+    """Find class in current source, line numbers from inspect may be outdated"""
+    qualname = model_cls.__qualname__
+    found = None
+    nodes: typing.List[typing.Tuple[str, ast.AST]] = [("", ast.parse("".join(lines)))]
+    while nodes:
+        prefix, parent = nodes.pop()
+        for node in ast.iter_child_nodes(parent):
+            node_prefix = prefix
+            if isinstance(node, ast.ClassDef):
+                if prefix + node.name == qualname and (
+                    not found or node.lineno > found.lineno
+                ):
+                    found = node  # the last definition wins, same as runtime
+                node_prefix = f"{prefix}{node.name}."
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                node_prefix = f"{prefix}{node.name}.<locals>."
+            nodes.append((node_prefix, node))
+    if not found:
+        raise OSError(f"Could not find class definition of {qualname}")
+    return found
+
+
+def _replace_hints(
+    lines: typing.List[str], model_cls: typing.Type[Model], hints: typing.List[str]
+) -> typing.List[str]:
+    """Remove old hints of the model and add new ones, they start and end with flag"""
+    lines = lines[:]
+    node = _find_class(lines, model_cls)
+    first = node.body[0]
+    line = lines[first.lineno - 1].encode()  # col_offset is offset of bytes
+    header, code = line[: first.col_offset].decode(), line[first.col_offset :].decode()
+    if header.strip():
+        # class A(B): pass
+        indent = " " * (node.col_offset + 4)
+        lines[first.lineno - 1 : first.lineno] = [f"{header.rstrip()}\n", indent + code]
+        node = _find_class(lines, model_cls)
+    else:
+        indent = header
+    hints = [f"{indent}{hint}\n" for hint in hints]
+
+    flags = [i for i, text in enumerate(lines) if text.rstrip() == hints[0].rstrip()]
+    # the last flag may be after the end of class, because it is comment
+    flags = [i for i in flags if i >= node.lineno][:2]
+    if len(flags) == 2 and flags[0] < typing.cast(int, node.end_lineno):
+        old_hints = range(flags[0], flags[1] + 1)
+    else:
+        old_hints = range(0)
+    body = [n for n in node.body if n.lineno - 1 not in old_hints]
+    is_doc = (
+        bool(body)
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    )
+    if is_doc:
+        # keep one blank line between docstring and hints
+        index = typing.cast(int, body[0].end_lineno)
+        if index < len(lines) and not lines[index].strip():
+            index += 1
+        else:
+            hints.insert(0, "\n")
+    else:
+        # after "class ...:", before comments of the first field
+        first = node.body[0]
+        index = min(n.lineno for n in (first, *getattr(first, "decorator_list", ())))
+        index -= 1
+        while not lines[index - 1].strip() or lines[index - 1].strip().startswith("#"):
+            index -= 1
+    result = []
+    for i, text in enumerate([*lines, ""]):
+        if i == index:
+            result.extend(hints)
+        if i not in old_hints:
+            result.append(text)
+    return result
+
+
 async def write_model_hints(
     db: Database,
     model_cls: typing.Type[Model],
     type_hint="typing.ClassVar[danio.Field]",
 ):
-    hints_flag = f"{'-' * 20}Danio Hints{'-' * 20}"
-    # analyze
-    lines, no = inspect.getsourcelines(model_cls)
-    with open(inspect.getsourcefile(model_cls)) as file:  # type: ignore
-        all_lines = file.readlines()
-
-    start_index = 0
-    for i, line in enumerate(lines):
-        if line.strip().startswith("class "):
-            start_index = no + i
-            break
-
-    old_start_index = 0
-    old_end_index = 0
-    for i, line in enumerate(lines):
-        if hints_flag in line:
-            if not old_start_index:
-                old_start_index = no + i - 1
-            else:
-                old_end_index = no + i - 1
-
-    indentsize = 0
-    for i in range(start_index, len(all_lines)):
-        if all_lines[i]:
-            indentsize = inspect.indentsize(all_lines[i])
-            break
-    hints_title = f"{' ' * indentsize}# {hints_flag}\n"
-    # write
-    ths = [hints_title]
-    ths.append(f"{' ' * indentsize}# TABLE NAME: {model_cls.table_name}\n")
-    migrated = False
     db_schema = await model_cls.get_db_schema(db)
-    if db_schema and db_schema == model_cls.schema:
-        migrated = True
-        model_cls.schema.sync_index_name(db_schema)
-    ths.append(
-        f"{' ' * indentsize}# TABLE IS {'NOT ' if not migrated else ''}MIGRATED!\n"
-    )
+    migrated = bool(db_schema and db_schema == model_cls.schema)
+    if migrated:
+        model_cls.schema.sync_index_name(db_schema)  # type: ignore
+
+    hints_flag = f"# {'-' * 20}Danio Hints{'-' * 20}"
+    hints = [
+        hints_flag,
+        f"# TABLE NAME: {model_cls.table_name}",
+        f"# TABLE IS {'NOT ' if not migrated else ''}MIGRATED!",
+    ]
     for f in model_cls.schema.fields:
-        ths.append(
-            f"{' ' * indentsize}{f.model_name.upper()}: {type_hint}  # {f.to_sql(db.type)}\n"
-        )
+        # comment of field may have many lines
+        sql = " ".join(f.to_sql(db.type).splitlines())
+        hints.append(f"{f.model_name.upper()}: {type_hint}  # {sql}")
     for idx in model_cls.schema.indexes:
-        ths.append(
-            f"{' ' * indentsize}# TABLE {'UNIQUE ' if idx.unique else ''}INDEX: {idx.name if migrated else ''}({','.join(f.name for f in idx.fields)})\n"
+        hints.append(
+            f"# TABLE {'UNIQUE ' if idx.unique else ''}INDEX: {idx.name if migrated else ''}({','.join(f.name for f in idx.fields)})"
         )
-    ths.append(hints_title)
-    if old_start_index and old_end_index:
-        all_lines = all_lines[:old_start_index] + all_lines[old_end_index + 1 :]
-    all_lines = all_lines[:start_index] + ths + all_lines[start_index:]
-    with open(inspect.getsourcefile(model_cls), "w") as file:  # type: ignore
-        file.writelines(all_lines)
+    hints.append(hints_flag)
+
+    path = inspect.getsourcefile(model_cls)
+    assert path
+    with tokenize.open(path) as file:
+        encoding = file.encoding
+        lines = file.readlines()
+    source = "".join(_replace_hints(lines, model_cls, hints))
+    ast.parse(source)  # never write broken code
+    with open(path, "w", encoding=encoding) as file:
+        file.write(source)
 
 
 async def init(db: Database, paths: typing.List[str]) -> None:

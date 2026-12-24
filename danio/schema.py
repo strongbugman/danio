@@ -277,8 +277,16 @@ class JsonField(CharField):
         else:
             return super().to_python(value)
 
-    def to_database(self, value: typing.Any) -> str:
-        return json.dumps(value)
+    def to_database(self, value: typing.Any) -> typing.Optional[str]:
+        if value is None and not self.not_null:
+            return None
+        data = json.dumps(value, ensure_ascii=False)
+        try:
+            data.encode()
+        except UnicodeEncodeError:
+            # lone surrogate can only be saved as escaped
+            data = json.dumps(value)
+        return data
 
 
 def field(
