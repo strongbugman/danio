@@ -14,7 +14,6 @@
 * SQLite: nullable columns were read as `NOT NULL`.
 * The connection was never released if starting, committing or rolling back a transaction failed.
 * SQLite: the transaction was left open if `COMMIT` failed.
-
 * PostgreSQL: reading table schema mixed columns of tables with same name in different PostgreSQL schemas, and failed for descending, partial and mixed case indexes. Now the table is found by `search_path`.
 * PostgreSQL: primary key was not detected if its constraint has a custom name. Precision of `numeric`, array type, nullable, auto increment and comment were lost.
 * MySQL: `unsigned` and types with space, like `enum('a b')`, were truncated when reading table schema.
@@ -22,6 +21,7 @@
 
 ### Behavior changes
 
+* `databases` is not a dependency any more, because it is archived. SQLAlchemy 2.0.11+ is required, older versions could not work. The used part is included in danio, `danio.Database` works same as before. But `danio.Database` is not a subclass of `databases.Database`, and `databases.DatabaseURL` should be passed as `str(url)`. Add `databases` to your own dependencies if you import it.
 * Migrations may have type changes which were not detected before, like `int` to `int unsigned` for MySQL and `numeric(4,2)` to `numeric(6,2)` for PostgreSQL. **Check them before executing.**
 * MySQL: the `FOREIGN KEY not support!` warning is removed.
 * Partial and expression indexes are ignored with a warning when reading table schema, so migrations never drop them.

@@ -13,10 +13,10 @@ import typing
 import warnings
 from contextvars import ContextVar
 
-from databases.interfaces import Record
 from typing_extensions import dataclass_transform
 
 from . import exception, schema
+from ._databases.interfaces import Record
 from .database import Database
 from .schema import (
     Field,

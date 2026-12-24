@@ -1,17 +1,21 @@
 import typing
 
 import aiosqlite
-from databases.backends import sqlite
-from databases.core import DatabaseURL
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.sql.elements import ClauseElement
 
 from . import exception
+from ._databases import sqlite
+from ._databases.core import DatabaseURL
 
 
 class SQLiteTransaction(sqlite.SQLiteTransaction):
     # from weak to strong
-    MODES: typing.ClassVar = ("DEFERRED", "IMMEDIATE", "EXCLUSIVE")
+    MODES: typing.ClassVar[typing.Sequence[str]] = (
+        "DEFERRED",
+        "IMMEDIATE",
+        "EXCLUSIVE",
+    )
 
     _connection: "SQLiteConnection"
 

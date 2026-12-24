@@ -1,6 +1,6 @@
 # SQL Injection
 
-Danio use `databases`'s way(actually `sqlarchemy`'s `bindparams`) to avoid SQL Injection.All passed param will be escaped.
+Danio use `SQLAlchemy`'s `bindparams` to avoid SQL Injection.All passed param will be escaped.
 
 ## SQLMarker
 

@@ -1,10 +1,10 @@
 import typing
 
 import asyncpg
-from databases.backends import postgres
 from sqlalchemy.sql.elements import ClauseElement
 
 from . import exception
+from ._databases import postgres
 
 
 class PostgresConnection(postgres.PostgresConnection):

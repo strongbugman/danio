@@ -1,10 +1,10 @@
 import typing
 
 import aiomysql
-from databases.backends import mysql
 from sqlalchemy.sql.elements import ClauseElement
 
 from . import exception
+from ._databases import mysql
 
 
 class MySQLConnection(mysql.MySQLConnection):

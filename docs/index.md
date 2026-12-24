@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/github/license/strongbugman/danio)](https://github.com/strongbugman/danio/blob/main/LICENSE)
 [![Python Support](https://img.shields.io/pypi/pyversions/danio.svg)](https://pypi.org/project/danio/)
 
-**Danio** is an elegant, lightweight, and asynchronous ORM for Python. It bridges Python's standard `dataclasses` with encode's robust `databases` library, bringing a highly expressive, type-safe, and asynchronous interface to your database operations.
+**Danio** is an elegant, lightweight, and asynchronous ORM for Python. It bridges Python's standard `dataclasses` with `SQLAlchemy`'s core and async database drivers, bringing a highly expressive, type-safe, and asynchronous interface to your database operations.
 
 Designed with modern developers in mind, Danio aims to make database interaction simple, clean, and robust against common pitfalls like Out Of Memory (OOM) errors and runtime type mismatches.
 
@@ -170,3 +170,5 @@ make test
 ## 📄 License
 
 Danio is open-sourced software licensed under the [BSD 3-Clause License](LICENSE).
+
+`danio/_databases` is based on [databases](https://github.com/encode/databases), Copyright © 2019, Encode OSS Ltd, licensed under the [BSD 3-Clause License](https://github.com/strongbugman/danio/blob/main/danio/_databases/LICENSE.md).
