@@ -1,4 +1,7 @@
+import asyncio
+import sqlite3
 import typing
+import uuid
 
 import pytest
 import pytest_asyncio
@@ -260,3 +263,214 @@ def test_postgres_returning_custom_primary_key():
     )
     sql = Insert(schema=schema, insert_data=[{"a": 1}]).to_sql(POSTGRES)
     assert sql.endswith('RETURNING "uid";')
+
+
+@danio.model
+class Card(danio.Model):
+    id: typing.Annotated[str, danio.CharField(primary=True, type="TEXT")] = ""
+    name: typing.Annotated[str, danio.CharField(type="TEXT")] = ""
+    price: typing.Annotated[int, danio.IntField(type="DECIMAL(4, 2)")] = 0
+
+    _table_index_keys: typing.ClassVar = (("name",),)
+
+
+CARD_INDEX = "CREATE INDEX card_name ON card (name)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE TABLE card (\nid TEXT PRIMARY KEY,\nname TEXT NOT NULL,\nprice DECIMAL(4, 2)\n)",
+        'CREATE TABLE "card" (\n"id" TEXT PRIMARY KEY,\n"name" TEXT NOT NULL,\n"price" DECIMAL(4, 2)\n)',
+        "CREATE TABLE [card] ([id] TEXT PRIMARY KEY, [name] TEXT NOT NULL, [price] DECIMAL(4, 2))",
+        "CREATE TABLE `card` (`id` TEXT PRIMARY KEY, `name` TEXT NOT NULL, `price` DECIMAL(4, 2))",
+        "CREATE TABLE card (\nid TEXT,\n`name` TEXT NOT NULL,\nprice DECIMAL(4, 2),\nPRIMARY KEY (id)\n)",
+        "CREATE TABLE Card (id text primary key, name text not null, price decimal(4, 2))",
+    ],
+)
+async def test_sqlite_schema_of_existing_table(db, tmp_path, ddl):
+    await db.execute(ddl)
+    await db.execute(CARD_INDEX)
+
+    schema = await Card.get_db_schema(db)
+    assert schema
+    assert [f.name for f in schema.fields] == ["id", "name", "price"]
+    assert [f.model_name for f in schema.fields] == ["id", "name", "price"]
+    assert [f.primary for f in schema.fields] == [True, False, False]
+    assert [f.not_null for f in schema.fields] == [True, True, False]
+    assert not any(f.auto_increment for f in schema.fields)
+    assert [(i.name, i.unique) for i in schema.indexes] == [("card_name", False)]
+    # CREATE TABLE for an existing table, and DROP TABLE in down sql
+    assert not await danio.manage.make_migration(db, [Card], str(tmp_path))
+    assert not list(tmp_path.glob("*.sql"))
+
+
+@pytest.mark.asyncio
+async def test_sqlite_schema_after_add_column(db, tmp_path):
+    await db.execute("CREATE TABLE card (\nid TEXT PRIMARY KEY\n)")
+    await db.execute("ALTER TABLE card ADD COLUMN `name` TEXT NOT NULL DEFAULT ''")
+    await db.execute(CARD_INDEX)
+
+    up = await danio.manage.make_migration(db, [Card], str(tmp_path))
+    assert up.startswith("ALTER TABLE `card` ADD COLUMN `price`")
+    assert up.count("ALTER TABLE") == 1
+    (down,) = tmp_path.glob("*_down.sql")
+    assert down.read_text() == "ALTER TABLE `card` DROP COLUMN `price`;"
+    # both can be executed
+    await db.execute(up)
+    assert Card.schema == await Card.get_db_schema(db)
+    await db.execute(down.read_text())
+
+
+@pytest.mark.asyncio
+async def test_sqlite_schema_auto_increment(db):
+    schema = await Animal.get_db_schema(db)
+    assert schema
+    assert [f.name for f in schema.fields if f.auto_increment] == ["id"]
+
+    await db.execute(
+        "CREATE TABLE card (id INTEGER PRIMARY KEY, -- no AUTOINCREMENT\n"
+        "name TEXT DEFAULT 'AUTOINCREMENT')"
+    )
+    schema = await Card.get_db_schema(db)
+    assert schema
+    assert not any(f.auto_increment for f in schema.fields)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_schema_ignores_unsupported_index_and_view(db):
+    await db.execute("CREATE VIEW card AS SELECT id FROM animal")
+    assert await Card.get_db_schema(db) is None
+    await db.execute("DROP VIEW card")
+
+    await db.execute("CREATE TABLE card (id TEXT PRIMARY KEY, name TEXT UNIQUE)")
+    await db.execute("CREATE INDEX card_expr ON card (lower(name))")
+    await db.execute("CREATE UNIQUE INDEX card_part ON card (name) WHERE name != ''")
+    schema = await Card.get_db_schema(db)
+    # a migration must not drop indexes which can't be described by danio
+    assert schema
+    assert not schema.indexes
+
+
+CARD_TABLE = "CREATE TABLE card (id TEXT PRIMARY KEY, name TEXT, price INTEGER)"
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_without_auto_increment(db):
+    class HookCard(Card):
+        table_name: typing.ClassVar[str] = "card"
+
+        async def before_create(self, **kwargs):
+            self.id = self.id or str(uuid.uuid4())
+            await super().before_create(**kwargs)
+
+    await db.execute(CARD_TABLE)
+    cards = [Card(id=str(uuid.uuid4()), name=f"n{i}") for i in range(1000)]
+    ids = [c.id for c in cards]
+    assert await Card.bulk_create(cards, database=db) is cards
+    assert [c.id for c in cards] == ids
+    saved = await Card.where(database=db).fetch_all()
+    assert {c.id: c.name for c in saved} == {c.id: c.name for c in cards}
+
+    # nothing is saved if any primary value is missing
+    with pytest.raises(danio.exception.OperationException):
+        await Card.bulk_create([Card(id="a"), Card(name="b")], database=db)
+    with pytest.raises(danio.exception.OperationException):
+        await Card.bulk_create([Card(id="a")], fields=[Card.name], database=db)
+    assert await Card.where(database=db).fetch_count() == 1000
+    # primary value can be set by hook
+    hooked = await danio.model(HookCard).bulk_create(
+        [HookCard(name="a"), HookCard(name="b")], database=db
+    )
+    assert len({c.id for c in hooked} - {""}) == 2
+
+
+FOREIGN_KEY_SQLS = (
+    "CREATE TABLE deck (id INTEGER PRIMARY KEY)",
+    "CREATE TABLE item (deck_id INTEGER REFERENCES deck (id)"
+    " ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED)",
+    "INSERT INTO deck VALUES (1)",
+    "INSERT INTO item VALUES (1), (1)",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options, left", [({}, 2), ({"foreign_keys": True}, 0)])
+async def test_sqlite_foreign_keys(tmp_path, options, left):
+    async with Database(f"sqlite:///{tmp_path}/fk.db", **options) as db:
+        for sql in FOREIGN_KEY_SQLS:
+            await db.execute(sql)
+        await db.execute("DELETE FROM deck WHERE id = 1")
+        assert (await db.fetch_one("SELECT COUNT(*) FROM item"))[0] == left
+
+
+@pytest.mark.asyncio
+async def test_sqlite_failed_commit(tmp_path):
+    async with Database(f"sqlite:///{tmp_path}/fk.db", foreign_keys=True) as db:
+        for sql in FOREIGN_KEY_SQLS:
+            await db.execute(sql)
+        # the connection is still used by others after the failure
+        async with db.connection() as connection:
+            with pytest.raises(danio.exception.IntegrityError):
+                async with db.transaction():
+                    await db.execute("INSERT INTO item VALUES (2)")
+            assert connection._connection_counter == 1
+            async with db.transaction():
+                assert (await db.fetch_one("SELECT COUNT(*) FROM item"))[0] == 2
+        assert connection._connection_counter == 0
+
+
+@pytest.mark.asyncio
+async def test_sqlite_immediate_transaction(db):
+    await db.execute(CARD_TABLE)
+    await db.execute("INSERT INTO card VALUES ('a', '', 0)")
+
+    async def increase():
+        async with db.transaction(mode="immediate"):
+            price = (await db.fetch_one("SELECT price FROM card"))[0]
+            # nested transaction is a savepoint
+            async with db.transaction(), db.transaction(mode="IMMEDIATE"):
+                await db.execute("UPDATE card SET price = :p", {"p": price + 1})
+
+    await asyncio.gather(*(asyncio.create_task(increase()) for _ in range(5)))
+    assert (await db.fetch_one("SELECT price FROM card"))[0] == 5
+
+    # can't get the write lock by a savepoint
+    with pytest.raises(danio.exception.OperationException):
+        async with db.transaction():
+            async with db.transaction(mode="IMMEDIATE"):
+                pass
+    with pytest.raises(danio.exception.OperationException):
+        async with db.transaction(mode="WRONG"):
+            pass
+    async with db.connection() as connection:
+        async with connection.transaction(mode="IMMEDIATE"):
+            pass
+        assert connection._connection_counter == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_transaction_start_releases_connection(tmp_path):
+    path = f"{tmp_path}/locked.db"
+    other = sqlite3.connect(path, isolation_level=None)
+    async with Database(f"sqlite:///{path}", timeout=0.01) as db:
+        other.execute("BEGIN IMMEDIATE")
+        connection = db.connection()
+        for start in (db.transaction, connection.transaction):
+            with pytest.raises(sqlite3.OperationalError):
+                async with start(mode="IMMEDIATE"):
+                    pass
+            assert connection._connection_counter == 0
+            assert connection._connection._connection is None
+        other.execute("ROLLBACK")
+        async with db.transaction(mode="IMMEDIATE"):
+            pass
+    other.close()
+
+
+@pytest.mark.asyncio
+async def test_transaction_mode_is_only_for_sqlite():
+    db = Database("mysql://root@localhost:1/none")
+    with pytest.raises(danio.exception.OperationException):
+        await db.transaction(mode="IMMEDIATE").start()

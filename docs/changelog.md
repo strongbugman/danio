@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+* `bulk_create()` supports primary field without auto increment, like UUID. All instances must have primary key value.
+* SQLite: `Database(url, foreign_keys=True)` enforces foreign keys. It is off by default, same as before.
+* SQLite: `transaction(mode="IMMEDIATE")` and `transaction(mode="EXCLUSIVE")`. `mode` was ignored before, other databases raise `OperationException` now.
+
+### Fixes
+
+* SQLite: reading table schema only worked for tables with backtick quoted names and one column per line. `make_migration()` generated `CREATE TABLE` for other existing tables, and `DROP TABLE` in the down sql. Migrations generated for such tables before should be checked, **especially the down sql**.
+* SQLite: nullable columns were read as `NOT NULL`.
+* The connection was never released if starting, committing or rolling back a transaction failed.
+* SQLite: the transaction was left open if `COMMIT` failed.
+
+### Behavior changes
+
+* SQLite: partial and expression indexes are ignored with a warning when reading table schema, so migrations never drop them.
+
 ## 0.7.0 (2026-12-22)
 
 ### Behavior changes

@@ -445,15 +445,18 @@ class Model:
         assert cls.schema.primary_field
         if not database:
             database = cls.get_database(Operation.CREATE)
-        if not cls.schema.primary_field.auto_increment:
-            raise exception.OperationException(
-                f"{cls}'s primary_field must be auto incremented!"
-            )
 
         for ins in instances:
             await ins.before_create(validate=validate)
         data = [ins.dump(fields=fields) for ins in instances]
-        if database.type != Database.Type.MYSQL:
+        auto_increment = cls.schema.primary_field.auto_increment
+        if not auto_increment:
+            # database can't generate it
+            if not all(d.get(cls.schema.primary_field.name) for d in data):
+                raise exception.OperationException(
+                    f"{cls}'s primary_field is not auto incremented, all instances must have primary key value"
+                )
+        elif database.type != Database.Type.MYSQL:
             for d in data:
                 if (
                     cls.schema.primary_field.name in d
@@ -470,7 +473,9 @@ class Model:
             await database.execute(builder.to_sql(database.type), builder._vars)
         )[0]
 
-        if database.type == database.type.MYSQL:
+        if not auto_increment:
+            pass
+        elif database.type == database.type.MYSQL:
             for ins in instances:
                 if not ins.primary:
                     setattr(ins, cls.schema.primary_field.model_name, next_ins_id)
@@ -659,46 +664,69 @@ class Model:
                     return None
                 raise e
         elif database.type == database.type.SQLITE:
-            field_name_pattern = re.compile(r"`([^ ,]*)`")
+            # ask SQLite for columns and indexes, table sql can be in any style
+            table = await database.fetch_one(
+                "SELECT name, sql FROM sqlite_schema"
+                " WHERE type = 'table' AND lower(name) = lower(:name)",
+                {"name": cls.table_name},
+            )
+            if not table:
+                return None
+            # AUTOINCREMENT is only in table sql, skip strings, names and comments
+            table_sql = re.sub(
+                r"""'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/""",
+                " ",
+                table[1],
+                flags=re.DOTALL,
+            )
+            auto_increment = bool(
+                re.search(r"\bAUTOINCREMENT\b", table_sql, re.IGNORECASE)
+            )
             for r in await database.fetch_all(
-                f"SELECT * FROM sqlite_schema WHERE tbl_name = '{cls.table_name}';"
+                'SELECT name, type, "notnull", pk FROM pragma_table_xinfo(:name)'
+                " WHERE hidden != 1 ORDER BY cid",
+                {"name": table[0]},
             ):
-                if r[0] == "table":
-                    for line in r[4].split("\n")[1:]:
-                        names = field_name_pattern.findall(line)
-                        if names:
-                            db_name = names[0]
-                            name = model_names.get(db_name, "")
-                            primary = False
-                            if "PRIMARY" in line:
-                                primary = True
-                            auto_increment = False
-                            if "AUTOINCREMENT" in line:
-                                auto_increment = True
-                            field_type = line.split("`")[-1].split(" ")[1]
-                            schema.fields.append(
-                                Schema.detect_field_type(database, field_type)(
-                                    name=db_name,
-                                    type=field_type,
-                                    model_name=name,
-                                    primary=primary,
-                                    auto_increment=auto_increment,
-                                )
-                            )
-                elif r[0] == "index":
-                    # SQLite auto-indexes have no SQL definition to parse.
-                    if r[4] is None:
-                        continue
-                    fields = {f.name: f for f in schema.fields}
-                    _names = field_name_pattern.findall(r[4])
-                    index_fields = [fields[n] for n in _names[2:]]
-                    schema.indexes.append(
-                        Index(
-                            fields=index_fields,
-                            unique="UNIQUE" in r[4],
-                            name=r[1],
-                        )
+                db_name, field_type, not_null, pk = (r[i] for i in range(4))
+                primary = pk == 1
+                schema.fields.append(
+                    Schema.detect_field_type(database, field_type)(
+                        name=db_name,
+                        type=field_type,
+                        model_name=model_names.get(db_name, ""),
+                        primary=primary,
+                        auto_increment=primary and auto_increment,
+                        not_null=primary or bool(not_null),
                     )
+                )
+            fields = {f.name: f for f in schema.fields}
+            # origin "c": by CREATE INDEX, others belong to table constraints
+            for r in await database.fetch_all(
+                'SELECT name, "unique", partial FROM pragma_index_list(:name)'
+                " WHERE origin = 'c'",
+                {"name": table[0]},
+            ):
+                index_name, unique, partial = (r[i] for i in range(3))
+                _names = [
+                    c[0]
+                    for c in await database.fetch_all(
+                        "SELECT name FROM pragma_index_info(:name) ORDER BY seqno",
+                        {"name": index_name},
+                    )
+                ]
+                # column name is null for expression
+                if partial or None in _names:
+                    logging.warning(
+                        f"Partial or expression index {index_name} not support!"
+                    )
+                    continue
+                schema.indexes.append(
+                    Index(
+                        fields=[fields[n] for n in _names],
+                        unique=bool(unique),
+                        name=index_name,
+                    )
+                )
         else:
             for r in await database.fetch_all(
                 f"SELECT * FROM information_schema.columns WHERE table_name = '{cls.table_name}';"

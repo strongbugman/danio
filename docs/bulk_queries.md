@@ -27,6 +27,8 @@ users = [User(name=f"user_{i}") for i in range(10)]
 await User.bulk_create(users)
 ```
 
+If the primary field is not auto incremented(like UUID), all instances must have primary key value, `OperationException` will be raised otherwise. The value can be set in `before_create` too.
+
 For better database performance，if there are too many instances, consider grouping them and calling `bulk_create` in sequence.
 
 ## Bulk Update
