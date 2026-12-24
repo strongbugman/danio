@@ -474,3 +474,25 @@ async def test_transaction_mode_is_only_for_sqlite():
     db = Database("mysql://root@localhost:1/none")
     with pytest.raises(danio.exception.OperationException):
         await db.transaction(mode="IMMEDIATE").start()
+
+
+@pytest.mark.parametrize(
+    "type1, type2, same",
+    [
+        ("DECIMAL(4, 2)", "numeric(4,2)", True),
+        ("numeric(4,2)", "numeric(6,2)", False),
+        ("character varying(10)", "varchar(10)", True),
+        ("bigserial", "bigint", True),
+        ("INTEGER", "int(11)", True),
+        ("int unsigned", "int(10) unsigned", True),
+        ("int", "int(10) unsigned", False),
+        ("tinyint(1)", "tinyint", True),
+        ("enum('a','b')", "enum('a','c')", False),
+    ],
+)
+def test_compare_type(type1, type2, same):
+    old, new = (
+        danio.Schema(name="t", fields=[danio.Field(name="a", type=t)])
+        for t in (type1, type2)
+    )
+    assert bool((new - old).change_type_fields) is not same

@@ -8,6 +8,7 @@ import enum
 import itertools
 import json
 import random
+import re
 import typing
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -364,6 +365,21 @@ class Schema:
                 return f
         raise exception.SchemaException("Primary field not found!")
 
+    @staticmethod
+    def _normalize_type(type: str) -> str:
+        """Same type may have different names, DECIMAL(4, 2) -> numeric(4,2)"""
+        type = re.sub(r"(\d)\s*,\s*(\d)", r"\1,\2", type.strip().lower())
+        for pattern, name in (
+            (r"^decimal\b", "numeric"),
+            (r"^character varying\b", "varchar"),
+            (r"^character\b", "char"),
+        ):
+            type = re.sub(pattern, name, type)
+        # postgresql serial field
+        type = type.replace("serial", "int").replace("integer", "int")
+        # display width: int(10) unsigned -> int unsigned
+        return re.sub(r"int\s*\(\d+\)", "int", type)
+
     def __sub__(self, other: object) -> Migration:
         if other is None:
             return Migration(schema=self, old_schema=None)
@@ -374,19 +390,8 @@ class Schema:
         change_type_fields = []
         for f in self.fields:
             if f.name in other_fields:
-                type1 = f.type.lower()
-                type2 = other_fields[f.name].type.lower()
-                # postgresql serial field
-                type1 = type1.replace("serial", "int")
-                type2 = type2.replace("serial", "int")
-                # integer
-                type1 = type1.replace("integer", "int")
-                type2 = type2.replace("integer", "int")
-                # int int(10)...
-                if "int" in type1:
-                    type1 = type1.split("(")[0]
-                if "int" in type2:
-                    type2 = type2.split("(")[0]
+                type1 = self._normalize_type(f.type)
+                type2 = self._normalize_type(other_fields[f.name].type)
                 if type1 != type2:
                     change_type_fields.append(f)
         # indexes

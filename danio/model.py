@@ -611,58 +611,41 @@ class Model:
         schema = Schema(name=cls.table_name if cls else "table")
         model_names = {f.name: f.model_name for f in cls.schema.fields} if cls else {}
         if database.type == database.type.MYSQL:
-            field_name_pattern = re.compile(r"`([^ ,]*)`")
+            table_name = database.type.quote(cls.table_name)
             try:
-                for line in (
-                    await database.fetch_all(f"SHOW CREATE TABLE `{cls.table_name}`")
-                )[0][1].split("\n")[1:-1]:
-                    line = line.strip()
-                    # `a` int(11) NOT NULL COMMENT 'it''s', -> a, int(11), NOT NULL ...
-                    column = re.match(r"`([^`]+)` (\S+)(.*)", line)
-                    comment = re.search(r" COMMENT '((?:[^']|'')*)'", line)
-                    # keywords in comment are not definitions
-                    definition = line[: comment.start()] if comment else line
-                    if column:
-                        db_name = column[1]
-                        field_type = column[2].rstrip(",")
-                        options = definition[column.end(2) :]
-                        schema.fields.append(
-                            Schema.detect_field_type(database, field_type)(
-                                name=db_name,
-                                comment=comment[1]
-                                .replace("''", "'")
-                                .replace("\\\\", "\\")
-                                if comment
-                                else "",
-                                type=field_type,
-                                model_name=model_names.get(db_name, ""),
-                                auto_increment="AUTO_INCREMENT" in options,
-                                not_null="NOT NULL" in options,
-                            )
-                        )
-                    elif definition.startswith("PRIMARY KEY"):
-                        db_name = field_name_pattern.findall(definition)[0]
-                        for f in schema.fields:
-                            if db_name == f.name:
-                                f.primary = True
-                                break
-                    elif definition.startswith("CONSTRAINT"):
-                        if re.match(r"CONSTRAINT `[^`]+` FOREIGN KEY", definition):
-                            logging.warning("FOREIGN KEY not support!")
-                    elif re.match(r"(\w+ )?KEY `", definition):
-                        fields = {f.name: f for f in schema.fields}
-                        index_name, *_names = field_name_pattern.findall(definition)
-                        schema.indexes.append(
-                            Index(
-                                fields=[fields[n] for n in _names],
-                                unique=definition.startswith("UNIQUE"),
-                                name=index_name,
-                            )
-                        )
+                columns = await database.fetch_all(
+                    f"SHOW FULL COLUMNS FROM {table_name}"
+                )
             except Exception as e:
-                if "doesn't exist" in str(e):
+                # ER_NO_SUCH_TABLE
+                if e.args and e.args[0] == 1146:
                     return None
                 raise e
+            for r in columns:
+                d = dict(r)
+                schema.fields.append(
+                    Schema.detect_field_type(database, d["Type"])(
+                        name=d["Field"],
+                        type=d["Type"],
+                        model_name=model_names.get(d["Field"], ""),
+                        auto_increment="auto_increment" in d["Extra"].lower(),
+                        not_null=d["Null"] == "NO",
+                        comment=d["Comment"],
+                    )
+                )
+            index_columns: typing.Dict[str, typing.List[typing.Dict]] = {}
+            for r in await database.fetch_all(f"SHOW INDEX FROM {table_name}"):
+                d = dict(r)
+                index_columns.setdefault(d["Key_name"], []).append(d)
+            for index_name, ds in index_columns.items():
+                ds.sort(key=lambda d: d["Seq_in_index"])
+                cls._add_db_index(
+                    schema,
+                    index_name,
+                    [d["Column_name"] for d in ds],
+                    unique=not ds[0]["Non_unique"],
+                    primary=index_name == "PRIMARY",
+                )
         elif database.type == database.type.SQLITE:
             # ask SQLite for columns and indexes, table sql can be in any style
             table = await database.fetch_one(
@@ -699,7 +682,6 @@ class Model:
                         not_null=primary or bool(not_null),
                     )
                 )
-            fields = {f.name: f for f in schema.fields}
             # origin "c": by CREATE INDEX, others belong to table constraints
             for r in await database.fetch_all(
                 'SELECT name, "unique", partial FROM pragma_index_list(:name)'
@@ -707,65 +689,93 @@ class Model:
                 {"name": table[0]},
             ):
                 index_name, unique, partial = (r[i] for i in range(3))
-                _names = [
-                    c[0]
-                    for c in await database.fetch_all(
-                        "SELECT name FROM pragma_index_info(:name) ORDER BY seqno",
-                        {"name": index_name},
-                    )
-                ]
-                # column name is null for expression
-                if partial or None in _names:
-                    logging.warning(
-                        f"Partial or expression index {index_name} not support!"
-                    )
-                    continue
-                schema.indexes.append(
-                    Index(
-                        fields=[fields[n] for n in _names],
-                        unique=bool(unique),
-                        name=index_name,
-                    )
+                cls._add_db_index(
+                    schema,
+                    index_name,
+                    [
+                        c[0]
+                        for c in await database.fetch_all(
+                            "SELECT name FROM pragma_index_info(:name) ORDER BY seqno",
+                            {"name": index_name},
+                        )
+                    ],
+                    unique=bool(unique),
+                    partial=bool(partial),
                 )
         else:
+            # to_regclass finds the table by search_path, same as other queries
+            names: typing.Dict[str, str] = {}
             for r in await database.fetch_all(
-                f"SELECT * FROM information_schema.columns WHERE table_name = '{cls.table_name}';"
+                "SELECT a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),"
+                " a.attnotnull, col_description(a.attrelid, a.attnum),"
+                " a.attidentity <> '' OR"
+                " coalesce(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%'"
+                " FROM pg_attribute a"
+                " JOIN pg_class c ON c.oid = a.attrelid"
+                " LEFT JOIN pg_attrdef d"
+                " ON d.adrelid = a.attrelid AND d.adnum = a.attnum"
+                " WHERE a.attrelid = to_regclass(quote_ident(:name))"
+                " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')"
+                " AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+                {"name": cls.table_name},
             ):
-                d = dict(r)
-                field_type = d["data_type"]
-                if field_type == "character varying":
-                    field_type = f"varchar({d['character_maximum_length']})"
-                elif field_type == "character":
-                    field_type = f"char({d['character_maximum_length']})"
-                else:
-                    field_type = field_type
+                no, db_name, field_type, not_null, comment, auto_increment = (
+                    r[i] for i in range(6)
+                )
+                names[str(no)] = db_name
+                field_type = re.sub(r"^character varying\b", "varchar", field_type)
+                field_type = re.sub(r"^character\b", "char", field_type)
                 schema.fields.append(
                     Schema.detect_field_type(database, field_type)(
-                        name=d["column_name"],
-                        model_name=model_names.get(d["column_name"], ""),
+                        name=db_name,
+                        model_name=model_names.get(db_name, ""),
                         type=field_type,
+                        auto_increment=auto_increment,
+                        not_null=not_null,
+                        comment=comment or "",
                     )
                 )
             for r in await database.fetch_all(
-                f"SELECT indexname, indexdef FROM pg_indexes WHERE tablename = '{cls.table_name}';"
+                "SELECT c.relname, i.indkey::text, i.indnkeyatts, i.indisunique,"
+                " i.indisprimary, i.indpred IS NOT NULL"
+                " FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid"
+                " WHERE i.indrelid = to_regclass(quote_ident(:name))"
+                " ORDER BY c.relname",
+                {"name": cls.table_name},
             ):
-                d = dict(r)
-                fields = {f.name: f for f in schema.fields}
-                _names = d["indexdef"].split("(")[-1].split(")")[0].split(", ")
-                index_fields = [fields[n] for n in _names]
-                if d["indexname"].endswith("_pkey"):
-                    primary_field = index_fields[0]
-                    primary_field.primary = True
-                else:
-                    schema.indexes.append(
-                        Index(
-                            fields=index_fields,
-                            unique="UNIQUE" in d["indexdef"],
-                            name=d["indexname"],
-                        )
-                    )
+                index_name, keys, key_count, unique, primary, partial = (
+                    r[i] for i in range(6)
+                )
+                cls._add_db_index(
+                    schema,
+                    index_name,
+                    # columns after key_count are from INCLUDE, 0 is expression
+                    [names.get(no) for no in keys.split()[:key_count]],
+                    unique=unique,
+                    primary=primary,
+                    partial=partial,
+                )
 
         return schema if schema.fields else None
+
+    @staticmethod
+    def _add_db_index(
+        schema: Schema,
+        name: str,
+        columns: typing.Sequence[typing.Optional[str]],
+        unique: bool = False,
+        primary: bool = False,
+        partial: bool = False,
+    ) -> None:
+        """Add index of database to schema, column is None for expression"""
+        fields = {f.name: f for f in schema.fields}
+        index_fields = [fields[c] for c in columns if c is not None]
+        if primary:
+            index_fields[0].primary = True
+        elif partial or len(index_fields) != len(columns):
+            logging.warning(f"Partial or expression index {name} not support!")
+        else:
+            schema.indexes.append(Index(fields=index_fields, unique=unique, name=name))
 
 
 @dataclasses.dataclass

@@ -15,9 +15,16 @@
 * The connection was never released if starting, committing or rolling back a transaction failed.
 * SQLite: the transaction was left open if `COMMIT` failed.
 
+* PostgreSQL: reading table schema mixed columns of tables with same name in different PostgreSQL schemas, and failed for descending, partial and mixed case indexes. Now the table is found by `search_path`.
+* PostgreSQL: primary key was not detected if its constraint has a custom name. Precision of `numeric`, array type, nullable, auto increment and comment were lost.
+* MySQL: `unsigned` and types with space, like `enum('a b')`, were truncated when reading table schema.
+* `decimal` and `numeric`, `varchar` and `character varying`, `char` and `character` are same types for migration.
+
 ### Behavior changes
 
-* SQLite: partial and expression indexes are ignored with a warning when reading table schema, so migrations never drop them.
+* Migrations may have type changes which were not detected before, like `int` to `int unsigned` for MySQL and `numeric(4,2)` to `numeric(6,2)` for PostgreSQL. **Check them before executing.**
+* MySQL: the `FOREIGN KEY not support!` warning is removed.
+* Partial and expression indexes are ignored with a warning when reading table schema, so migrations never drop them.
 
 ## 0.7.0 (2026-12-22)
 

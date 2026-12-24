@@ -672,3 +672,57 @@ async def test_custom_primary_key_name():
             [Ticket(name="b"), Ticket(name="c")], database=database
         )
         assert [t.uid for t in tickets] == [i * 3 + 2, i * 3 + 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conn", [db, db2])
+async def test_get_db_schema_of_existing_table(conn, caplog):
+    @danio.model
+    class Existing(danio.Model):
+        id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
+        user_id: typing.Annotated[str, danio.CharField(name="userId")] = ""
+        price: typing.Annotated[int, danio.DecimalField(type="decimal(6, 2)")] = 0
+        tags: typing.Annotated[list, danio.Field(type="text[]")] = dataclasses.field(
+            default_factory=list
+        )
+
+        _table_index_keys: typing.ClassVar = (("user_id",),)
+        _table_unique_keys: typing.ClassVar = (("price", "user_id"),)
+
+    # table with same name in other schema is another table
+    await db.execute("CREATE SCHEMA other")
+    await db.execute("CREATE TABLE other.existing (id int PRIMARY KEY, wrong int)")
+    assert await Existing.get_db_schema(conn) is None
+
+    for sql in (
+        'CREATE TABLE existing (id serial, "userId" varchar(255) NOT NULL,'
+        " price numeric(6,2), tags text[] NOT NULL, dropped int,"
+        " CONSTRAINT custom PRIMARY KEY (id))",
+        "ALTER TABLE existing DROP COLUMN dropped",
+        "COMMENT ON COLUMN existing.price IS 'it''s price'",
+        'CREATE INDEX user_idx ON existing ("userId" DESC) INCLUDE (tags)',
+        'CREATE UNIQUE INDEX price_uiq ON existing (price, "userId")',
+        'CREATE INDEX lower_idx ON existing (lower("userId"))',
+        "CREATE UNIQUE INDEX part_uiq ON existing (price) WHERE price > 0",
+    ):
+        await db.execute(sql)
+    schema = await Existing.get_db_schema(conn)
+    assert [
+        (f.name, f.model_name, f.type, f.not_null, f.comment) for f in schema.fields
+    ] == [
+        ("id", "id", "integer", True, ""),
+        ("userId", "user_id", "varchar(255)", True, ""),
+        ("price", "price", "numeric(6,2)", False, "it's price"),
+        ("tags", "tags", "text[]", True, ""),
+    ]
+    assert [f.name for f in schema.fields if f.primary] == ["id"]
+    assert [f.name for f in schema.fields if f.auto_increment] == ["id"]
+    assert [(i.name, i.unique, [f.name for f in i.fields]) for i in schema.indexes] == [
+        ("price_uiq", True, ["price", "userId"]),
+        ("user_idx", False, ["userId"]),
+    ]
+    assert "lower_idx" in caplog.text
+    assert "part_uiq" in caplog.text
+    assert not await danio.manage.make_migration(
+        conn, [Existing], "./tests/migrations"
+    )

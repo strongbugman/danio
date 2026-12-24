@@ -971,3 +971,47 @@ async def test_get_db_schema_parses_column(column, name, type_, not_null, commen
         ("uk", True, [name, "id"]),
         ("idx", False, [name]),
     ]
+
+
+@pytest.mark.asyncio
+async def test_get_db_schema_of_existing_table(caplog):
+    @danio.model
+    class Existing(BaseModel):
+        amount: typing.Annotated[int, danio.IntField(type="int unsigned")] = 0
+        status: typing.Annotated[
+            str, danio.CharField(type="enum('a b','c,d')", comment="it's `a` \\ KEY")
+        ] = "a b"
+        price: typing.Annotated[
+            decimal.Decimal, danio.DecimalField(type="numeric(6, 2)")
+        ] = decimal.Decimal()
+
+        _table_index_keys: typing.ClassVar = (("status", "amount"),)
+
+    assert await Existing.get_db_schema(db) is None
+    await db.execute(
+        "CREATE TABLE existing (id int PRIMARY KEY AUTO_INCREMENT,"
+        " amount int(10) unsigned, status enum('a b','c,d') NOT NULL"
+        " COMMENT 'it''s `a` \\\\ KEY', price decimal(6,2) unsigned NOT NULL,"
+        " KEY idx (status, amount))"
+    )
+    schema = await Existing.get_db_schema(db)
+    assert [f.name for f in schema.fields] == ["id", "amount", "status", "price"]
+    assert [f.not_null for f in schema.fields] == [True, False, True, True]
+    assert [f.name for f in schema.fields if f.primary] == ["id"]
+    assert [f.name for f in schema.fields if f.auto_increment] == ["id"]
+    assert schema.fields[1].type.endswith(" unsigned")
+    assert schema.fields[2].type == "enum('a b','c,d')"
+    assert schema.fields[2].comment == Existing.schema.fields[2].comment
+    assert schema.fields[3].type == "decimal(6,2) unsigned"
+    # only unsigned of price is different
+    migration = Existing.schema - schema
+    assert [f.name for f in migration.change_type_fields] == ["price"]
+    await db.execute(migration.to_sql())
+    assert not await danio.manage.make_migration(db, [Existing], "./tests/migrations")
+
+    if "MariaDB" not in (await db.fetch_one("SELECT version()"))[0]:
+        # function index is only supported by MySQL 8
+        await db.execute("CREATE INDEX lower_idx ON existing ((lower(status)))")
+        schema = await Existing.get_db_schema(db)
+        assert [i.name for i in schema.indexes] == ["idx"]
+        assert "lower_idx" in caplog.text
