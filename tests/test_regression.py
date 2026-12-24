@@ -1,15 +1,21 @@
 import ast
 import asyncio
+import datetime
+import decimal
+import enum
 import importlib
 import itertools
+import re
 import sqlite3
 import typing
 import uuid
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 
 import danio
+from danio._databases import binding
 from danio.database import Database
 from danio.schema import Index, Insert
 
@@ -667,3 +673,103 @@ class Old(danio.Model):
     source = path.read_text(encoding="utf-8")
     assert get_hints(source, "Old") == ("doc", ["old"])
     assert source.count(flag) == 2
+
+
+class Color(str, enum.Enum):
+    RED = "red"
+
+
+BIND_VALUES = {
+    "a": 1,
+    "b": 2**40,
+    "c": "日本語😀 100% :a $1 ? \\",
+    "d": 1.5,
+    "e": decimal.Decimal("1.50"),
+    "f": datetime.datetime(2026, 1, 2, 3, 4, 5),
+    "g": datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc),
+    "h": datetime.date(2026, 1, 2),
+    "i": datetime.time(1, 2),
+    "j": datetime.timedelta(hours=1),
+    "k": uuid.UUID(int=1),
+    "l": True,
+    "m": None,
+    "n": b"x",
+    "o": [1, 2],
+    "p": Color.RED,
+    "var1": "1",
+    "var10": "10",
+}
+BIND_QUERIES = [
+    "INSERT INTO t VALUES (" + ", ".join(f":{k}" for k in reversed(BIND_VALUES)) + ")",
+    "SELECT :a, :c, :a, :c",
+    r"SELECT '5%' LIKE :c, :k\:\:text, '12\:30', :a",
+    "SELECT ':z', :a",
+    "SELECT 'x:z', a::int, :a",
+]
+
+
+@pytest.mark.parametrize("query", BIND_QUERIES)
+@pytest.mark.parametrize("scheme", ["sqlite", "mysql", "postgres", "aiopg"])
+def test_bind_text_same_as_sqlalchemy(scheme, query):
+    connection = Database(f"{scheme}://u:p@localhost/db")._backend.connection()
+    style = {"sqlite": "qmark", "postgres": "dollar"}.get(scheme, "format")
+    names = set(re.findall(r"(?<![:\w\\]):(\w+)(?![:\w])", query))
+    if "z" in names:
+        # no value for it, SQLAlchemy decides what to do
+        assert not binding.bind_text(query, {"a": 1}, connection._dialect, style)
+        return
+    values = {k: v for k, v in BIND_VALUES.items() if k in names}
+    sql, args = binding.bind_text(query, values, connection._dialect, style)
+    if style == "qmark":
+        # % is not supported by _compile() of SQLite
+        query, sql = query.replace("5%", "5"), sql.replace("5%", "5")
+    old_sql, old_args, *_ = connection._compile(
+        sqlalchemy.text(query).bindparams(**values)
+    )
+
+    def render(sql, args):
+        if style == "dollar":
+            return re.sub(r"\$(\d+)", lambda m: repr(args[int(m.group(1)) - 1]), sql)
+        if isinstance(args, dict):
+            return sql % {k: repr(v) for k, v in args.items()}
+        return sql % tuple(repr(v) for v in args)
+
+    if style == "qmark":
+        assert (sql, args) == (old_sql, old_args)
+    else:
+        assert render(sql, args) == render(old_sql, old_args)
+    # unused value is an error of SQLAlchemy
+    values["unused"] = 1
+    assert not binding.bind_text(query, values, connection._dialect, style)
+
+
+@pytest.mark.asyncio
+async def test_execute_wrong_values(db):
+    with pytest.raises(sqlalchemy.exc.ArgumentError):
+        await db.execute("DELETE FROM animal WHERE id = :id", {"id": 1, "x": 1})
+    with pytest.raises(sqlalchemy.exc.InvalidRequestError):
+        await db.execute("DELETE FROM animal WHERE id = :id AND age = :y", {"id": 1})
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_does_not_compile_every_value(db, monkeypatch):
+    calls = []
+    get_rule = binding._get_rule
+    monkeypatch.setattr(
+        binding, "_get_rule", lambda *args: calls.append(args) or get_rule(*args)
+    )
+    items = await Animal.bulk_create(
+        [Animal(name=f"n{i}") for i in range(100)], database=db
+    )
+    assert [i.id for i in items] == list(range(items[0].id, items[0].id + 100))
+    assert 0 < len(calls) <= 3  # int, str, None
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_is_atomic(db):
+    await Animal.bulk_create([Animal(id=5, name="old")], database=db)
+    with pytest.raises(danio.exception.IntegrityError):
+        await Animal.bulk_create(
+            [Animal(id=i, name="n") for i in (4, 5, 6)], database=db
+        )
+    assert await Animal.where(database=db).fetch_count() == 1

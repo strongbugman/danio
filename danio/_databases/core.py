@@ -307,6 +307,10 @@ class Connection:
         query: typing.Union[ClauseElement, str],
         values: typing.Optional[dict] = None,
     ) -> typing.Any:
+        if isinstance(query, str) and values:
+            async with self._query_lock:
+                return await self._connection.execute_text(query, values)
+
         built_query = self._build_query(query, values)
         async with self._query_lock:
             return await self._connection.execute(built_query)

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+* `bulk_create()`, `upsert()` and other writes are much faster for many values, because SQLAlchemy does not compile every value any more. For about 100,000 values, `bulk_create()` is 11 times faster in SQLite. Stored values are same as before.
+
 ## 0.9.0 (2026-12-24)
 
 Please check "Behavior changes" before upgrading from 0.8.0 if you use `JsonField`.

@@ -1,3 +1,6 @@
+import decimal
+import uuid
+import sqlalchemy
 import asyncio
 import dataclasses
 import datetime
@@ -753,3 +756,36 @@ async def test_json_field_storage(conn):
     await JsonDoc.bulk_update(docs, database=conn)
     docs = await JsonDoc.where(database=conn).order_by(JsonDoc.id).fetch_all()
     assert [(d.text, d.data) for d in docs] == [(None, None), (value, value)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conn", [db, db2])
+async def test_execute_text_stores_same_values(conn):
+    """Values bound by danio are stored same as those bound by SQLAlchemy"""
+    values = [
+        ("bigint", 2**40),
+        ("varchar(64)", "日本語 100% :v"),
+        ("decimal(6,2)", decimal.Decimal("1.50")),
+        ("varchar(64)", uuid.UUID(int=1)),
+        ("date", datetime.date(2026, 1, 2)),
+        ("int", None),
+        ("json", '{"a": ":v 5%"}'),
+        ("uuid", uuid.UUID(int=1)),
+        ("timestamp", datetime.datetime(2026, 1, 2, 3, 4, 5)),
+        ("timestamptz", datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)),
+        ("interval", datetime.timedelta(hours=1)),
+        ("bool", True),
+        ("bytea", b"x"),
+        ("int[]", [1, 2]),
+    ]
+    async with conn.connection() as connection:
+        for no, (type_, value) in enumerate(values):
+            table = f"bind_{no}"
+            await connection.execute(f"CREATE TABLE {table} (a {type_}, b {type_})")
+            await connection.execute(f"INSERT INTO {table} (a) VALUES (:v)", {"v": value})
+            await connection.execute(
+                sqlalchemy.text(f"UPDATE {table} SET b = :v").bindparams(v=value)
+            )
+            row = await connection.fetch_one(f"SELECT a, b FROM {table}")
+            assert row[0] == row[1], type_
+            assert value is None or row[0] is not None, type_

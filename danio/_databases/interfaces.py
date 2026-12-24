@@ -1,6 +1,7 @@
 import typing
 from collections.abc import Sequence
 
+from sqlalchemy import text
 from sqlalchemy.sql import ClauseElement
 
 
@@ -36,6 +37,12 @@ class ConnectionBackend:
 
     async def execute(self, query: ClauseElement) -> typing.Any:
         raise NotImplementedError()  # pragma: no cover
+
+    async def execute_text(
+        self, query: str, values: typing.Dict[str, typing.Any]
+    ) -> typing.Any:
+        """Backends may override it to avoid compiling every value"""
+        return await self.execute(text(query).bindparams(**values))
 
     async def execute_many(self, queries: typing.List[ClauseElement]) -> None:
         raise NotImplementedError()  # pragma: no cover
