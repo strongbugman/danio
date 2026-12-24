@@ -64,7 +64,7 @@ for u in users:
 await User.bulk_update(users, fields=(User.name, ))
 ```
 
-Consider grouping instances and calling `bulk_update` in sequence if instances size is too large.
+More than 100 instances are updated by many sqls in one transaction, so all of them are updated or none.
 
 ## Bulk delete
 

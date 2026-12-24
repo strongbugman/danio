@@ -5,6 +5,7 @@
 ### Performance
 
 * `bulk_create()`, `upsert()` and other writes are much faster for many values, because SQLAlchemy does not compile every value any more. For about 100,000 values, `bulk_create()` is 11 times faster in SQLite. Stored values are same as before.
+* `bulk_update()` of more than 100 instances runs in batches in one transaction. For 1,000 instances with 9 fields, it is more than 10 times faster in SQLite. More instances than the parameter limit of database can be updated by one call too.
 
 ## 0.9.0 (2026-12-24)
 

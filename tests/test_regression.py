@@ -773,3 +773,46 @@ async def test_bulk_create_is_atomic(db):
             [Animal(id=i, name="n") for i in (4, 5, 6)], database=db
         )
     assert await Animal.where(database=db).fetch_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [100, 101, 5000])
+async def test_bulk_update_in_batches(db, count):
+    items = [Animal(id=i, name=f"n{i}") for i in range(1, count + 1)]
+    for i in range(0, count, 1000):
+        await Animal.bulk_create(items[i : i + 1000], database=db)
+    for item in items:
+        item.name = f"new{item.id}"
+    # the last one wins
+    items.append(Animal(id=1, name="last"))
+    # all fields of 5000 rows exceed parameter limit of SQLite in one sql
+    assert await Animal.bulk_update(items, database=db) is items
+    saved = await Animal.where(database=db).order_by(Animal.id).fetch_all()
+    assert [a.name for a in saved] == ["last"] + [
+        f"new{i}" for i in range(2, count + 1)
+    ]
+    assert {a.age for a in saved} == {5}
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_is_atomic(db):
+    await db.execute("CREATE UNIQUE INDEX animal_uniq ON animal (animal_name)")
+    items = await Animal.bulk_create(
+        [Animal(name=f"n{i}") for i in range(300)], database=db
+    )
+    for item in items:
+        item.name = f"new{item.id}"
+    items[-1].name = items[0].name
+    with pytest.raises(danio.exception.IntegrityError):
+        await Animal.bulk_update(items, database=db)
+    assert await Animal.where(Animal.name.like("new%"), database=db).fetch_count() == 0
+    # in transaction of user
+    items[-1].name = "ok"
+    with pytest.raises(ZeroDivisionError):
+        async with db.transaction():
+            await Animal.bulk_update(items, database=db)
+            assert await Animal.where(Animal.name == "ok", database=db).fetch_count()
+            raise ZeroDivisionError()
+    assert await Animal.where(Animal.name == "ok", database=db).fetch_count() == 0
+    await Animal.bulk_update(items, database=db)
+    assert await Animal.where(Animal.name == "ok", database=db).fetch_count() == 1

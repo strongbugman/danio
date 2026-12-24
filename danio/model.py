@@ -29,6 +29,7 @@ from .schema import (
 )
 from .utils import class_property
 
+BULK_UPDATE_BATCH_SIZE = 100
 MODEL_TV = typing.TypeVar("MODEL_TV", bound="Model")
 SQLCHAIN_TV = typing.TypeVar("SQLCHAIN_TV", bound="SqlChain")
 
@@ -510,12 +511,26 @@ class Model:
             data.append(ins.dump(fields=fields))
             data[-1][cls.schema.primary_field.name] = ins.primary
 
-        builder = schema.CaseUpdate(data=data, schema=cls.schema)
-        await database.execute(builder.to_sql(database.type), builder._vars)
+        if len(data) <= BULK_UPDATE_BATCH_SIZE:
+            await cls._case_update(data, database)
+        else:
+            # database compares every row with every CASE, small batches are much faster
+            async with database.transaction():
+                for i in range(0, len(data), BULK_UPDATE_BATCH_SIZE):
+                    await cls._case_update(
+                        data[i : i + BULK_UPDATE_BATCH_SIZE], database
+                    )
 
         for ins in instances:
             await ins.after_update()
         return instances
+
+    @classmethod
+    async def _case_update(
+        cls, data: typing.List[typing.Dict[str, typing.Any]], database: Database
+    ) -> None:
+        builder = schema.CaseUpdate(data=data, schema=cls.schema)
+        await database.execute(builder.to_sql(database.type), builder._vars)
 
     @classmethod
     async def bulk_delete(
