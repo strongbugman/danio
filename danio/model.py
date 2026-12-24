@@ -19,13 +19,14 @@ from . import exception, schema
 from ._databases.interfaces import Record
 from .database import Database
 from .schema import (
+    Col,
     Field,
     Index,
-    IntField,
     Operation,
     RelationField,
     Schema,
     SQLExpression,
+    col,
 )
 from .utils import class_property
 
@@ -49,7 +50,7 @@ class Model:
     schema: typing.ClassVar[Schema]
 
     ID: typing.ClassVar[Field]
-    id: typing.Annotated[int, IntField(primary=True, auto_increment=True)] = 0
+    id: Col[int] = col(primary=True, auto_increment=True)
     # for table schema
     _table_prefix: typing.ClassVar[str] = ""
     _table_name_prefix: typing.ClassVar[str] = ""
@@ -205,8 +206,12 @@ class Model:
         ignore_fields: typing.Iterable[Field] = (),
         validate: bool = True,
     ) -> bool:
-        """
-        For PostgreSQL/SQLite, always return True
+        """Write all fields, or only the given ones, to the row with same primary key
+
+        Return False if no row is changed: the row does not exist or, only for MySQL,
+        it already has the same values.
+
+        See save() for why `fields` should be passed.
         """
         assert self.primary
         await self.before_update(validate=validate)
@@ -231,13 +236,48 @@ class Model:
         force_insert=False,
         validate: bool = True,
     ) -> MODEL_TV:
+        """Update the row if primary key is set, or insert a new one
+
+        Raise NotFound if the row to update does not exist. To insert a row with given
+        primary key, use `force_insert=True` or create().
+
+        All fields are written by default, because the instance does not know which
+        fields were loaded or changed. Pass `fields` to write only what you changed:
+
+        * After reading a part of fields, others have default values, and save() writes
+          these defaults to database:
+              user = await User.where(...).fetch_one(fields=[User.ID, User.NAME])
+              await user.save()  # age is overwritten by default value
+              await user.save(fields=[User.NAME])  # age is kept
+        * If others changed the row after it was read, save() writes old values back.
+          `fields` keeps their changes to other fields. For the same field, use
+          for_update() in transaction, or where(...).update(age=User.AGE + 1).
+
+        Fields changed in before_update()/before_save(), like updated_at, are written
+        only if they are in `fields` too.
+        """
         if self.primary and not force_insert:
-            await self.update(
+            if not database:
+                database = self.__class__.get_database(Operation.UPDATE)
+            updated = await self.update(
                 database=database,
                 fields=fields,
                 ignore_fields=ignore_fields,
                 validate=validate,
             )
+            if not updated:
+                # MySQL returns 0 for a row with same values too, so check it. Locking
+                # read sees the latest data, not the snapshot of transaction
+                row = self.__class__.where(
+                    self.schema.primary_field == self.primary, database=database
+                ).select(self.schema.primary_field)
+                if database.type == Database.Type.MYSQL:
+                    row = row.for_update()
+                if not await row.fetch_row():
+                    raise exception.NotFound(
+                        f"{self.table_name} {self.primary} does not exist,"
+                        " use force_insert=True to insert it"
+                    )
         else:
             await self.create(
                 database=database,
@@ -572,15 +612,25 @@ class Model:
         copied_fields: typing.Dict[int, Field] = {}
         # fields
         for f in dataclasses.fields(cls):  # type: ignore[arg-type]
+            hint = typing.get_type_hints(cls, include_extras=True).get(f.name)
+            if isinstance(f.default, Col) or typing.get_origin(hint) is Col:
+                if not isinstance(f.default, Col):
+                    raise exception.SchemaException(
+                        f"{cls.__name__}.{f.name}: Col[...] needs = col()"
+                    )
+                col_field = f.default.to_field(f.name, hint)
+                copied_fields[id(f.default)] = col_field
+                schema.fields.append(col_field)
+                setattr(cls, f.name, col_field)
+                setattr(cls, f.name.upper(), col_field)
+                continue
             if isinstance(f.default, Field):  # from dataclass default
                 f.default.model_name = f.name
                 if not f.default.name:
                     f.default.name = f.name
                     f.default.__post_init__()
                 schema.fields.append(f.default)
-            if hint := typing.get_type_hints(cls, include_extras=True).get(
-                f.name
-            ):  # from Annotated
+            if hint:  # from Annotated
                 for meta in getattr(hint, "__metadata__", ()):
                     if type(meta) is type and issubclass(meta, Field):
                         meta = meta()

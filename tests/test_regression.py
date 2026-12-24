@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import dataclasses
 import datetime
 import decimal
 import enum
@@ -10,6 +11,7 @@ import sqlite3
 import typing
 import uuid
 
+import mypy.api
 import pytest
 import pytest_asyncio
 import sqlalchemy
@@ -32,7 +34,7 @@ class Animal(danio.Model):
         int, danio.IntField(primary=True, auto_increment=True, type="INTEGER")
     ] = 0
     name: typing.Annotated[str, danio.CharField(name="animal_name")] = ""
-    age: typing.Annotated[int, danio.IntField(default=5)] = 5
+    age: typing.Annotated[int, danio.IntField] = 5
     note: typing.Annotated[
         typing.Optional[str], danio.CharField(not_null=False, default=None)
     ] = None
@@ -832,3 +834,275 @@ async def test_percent_in_raw_sql(db, query, values, expected):
     ]
     assert [tuple(r[i] for i in range(len(expected))) for r in rows] == [expected] * 3
     await db.execute("DELETE FROM animal WHERE animal_name LIKE 'a%'")
+
+
+@pytest.mark.parametrize("type_", (MYSQL, POSTGRES, SQLITE))
+def test_expression_precedence(type_):
+    def sql(expression):
+        return re.sub(r"var\d+", "v", expression.to_sql(type_)).replace("`", '"')
+
+    age = Animal.AGE
+    assert sql((age + 1) * 2) == '("age" + :v) * :v'
+    assert sql(age + 1 * 2) == '"age" + :v'
+    assert sql(age - (age - 1)) == '"age" - ("age" - :v)'
+    assert sql((age + 1) * 2 >= 4) == '(("age" + :v) * :v) >= :v'
+    a, b, c = age == 1, age == 2, age == 3
+    assert sql((a | b) & c) == '(("age" = :v) OR ("age" = :v)) AND ("age" = :v)'
+
+
+@pytest.mark.asyncio
+async def test_update_by_compound_expression(db, animals):
+    chain = Animal.where(Animal.ID == animals[2].id, database=db)
+    await chain.update(age=(Animal.AGE + 1) * 2)
+    assert (await chain.must_fetch_one()).age == 6
+    assert await chain.where((Animal.AGE - 1) * 2 == 10).fetch_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_save_missing_row(db, animals):
+    missing = Animal(id=999, name="ghost")
+    with pytest.raises(danio.exception.NotFound):
+        await missing.save(database=db)
+    assert await Animal.where(database=db).fetch_count() == 3
+    # update() still returns bool
+    assert not await missing.update(database=db)
+    await missing.save(database=db, force_insert=True)
+    assert await Animal.where(Animal.ID == 999, database=db).fetch_count() == 1
+    # same values
+    await missing.save(database=db)
+
+
+@danio.model
+class Player(danio.Model):
+    class Level(enum.Enum):
+        LOW = 1
+        HIGH = 2
+
+    name: danio.Col[str] = danio.col(name="player_name", comment="name")
+    age: danio.Col[int] = danio.col(default=5)
+    note: danio.Col[typing.Optional[str]] = danio.col(danio.TextField)
+    level: danio.Col[Level] = danio.col(danio.IntField)
+
+    _table_index_keys = ((name, "age"),)
+
+
+@danio.model
+class ProPlayer(Player):
+    team: danio.Col[str] = danio.col()
+
+
+def test_col_schema():
+    fields = {f.model_name: f for f in Player.schema.fields}
+    assert [type(f) for f in fields.values()] == [
+        danio.IntField,
+        danio.CharField,
+        danio.IntField,
+        danio.TextField,
+        danio.IntField,
+    ]
+    assert fields["name"].name == "player_name"
+    assert fields["name"].not_null and not fields["note"].not_null
+    assert Player.age is Player.AGE is fields["age"]  # type: ignore[attr-defined]
+    assert Player.schema.indexes[0].fields == [fields["name"], fields["age"]]
+    # fields are not shared with subclass
+    assert ProPlayer.name is not Player.name
+    assert ProPlayer.schema.indexes[0].fields[0] is ProPlayer.name
+    # still a dataclass
+    player = Player(name="a")
+    assert dataclasses.asdict(player) == {
+        "id": 0,
+        "name": "a",
+        "age": 5,
+        "note": None,
+        "level": Player.Level.LOW,
+    }
+    assert dataclasses.replace(player, age=6).age == 6
+
+
+@pytest.mark.asyncio
+async def test_col_crud(db):
+    sql = ProPlayer.schema.to_sql(type=SQLITE).replace('" int ', '" integer ')
+    async with db.connection() as connection:
+        async with connection.raw_connection.cursor() as cursor:
+            await cursor.executescript(sql.replace("` int PRI", "` integer PRI"))
+    player = await ProPlayer(name="a", team="x").save(database=db)
+    player.level = Player.Level.HIGH
+    await player.save(database=db, fields=[ProPlayer.level])
+    chain = ProPlayer.where(ProPlayer.name == "a", ProPlayer.age > 4, database=db)
+    assert await chain.must_fetch_one() == player
+    assert await chain.where(ProPlayer.note == None).fetch_count() == 1  # noqa: E711
+
+
+def test_col_wrong_define():
+    class Color(enum.Enum):
+        RED = 1
+
+    for hint, default in (
+        (danio.Col[decimal.Decimal], danio.col()),
+        (danio.Col[typing.Union[int, str]], danio.col()),
+        (danio.Col[typing.Optional[Color]], danio.col(danio.IntField)),
+        (int, danio.col()),
+        (danio.Col[int], 1),
+    ):
+        namespace = {"__annotations__": {"a": hint}, "a": default}
+        with pytest.raises(danio.SchemaException):
+            danio.model(type("Wrong", (danio.Model,), namespace))
+
+
+def test_col_type_check(tmp_path):
+    """Lines with "error" must be reported by type checker, others must not"""
+    source = """\
+import typing
+import danio
+
+@danio.model
+class User(danio.Model):
+    name: danio.Col[str] = danio.col()
+    age: danio.Col[int] = danio.col()
+    note: danio.Col[typing.Optional[str]] = danio.col()
+
+@danio.model
+class OldStyle(danio.Model):
+    id: typing.Annotated[int, danio.BigIntField(primary=True)] = 0
+
+user = User(name="a", age=1)
+age: int = user.age
+user.age = 2
+User.where(User.age == 1, User.name.like("a%"), User.note == None)
+User.where((User.age + 1) * 2 > 4, User.age.contains([1, 2]), User.age < User.age)
+User.where(User.age == 1).order_by(User.age).select(User.name)
+User.where(User.id == 1, User.id.contains([1])).order_by(User.id)
+pk: int = user.id
+User.where(User.id == "x")  # error
+User(age="x")  # error
+user.age = "x"  # error
+User.where(User.age == "x")  # error
+User.where(User.age > "x")  # error
+User.where(User.age.contains(["x"]))  # error
+User.where(User.agee == 1)  # error
+name: str = user.age  # error
+"""
+    path = tmp_path / "models.py"
+    path.write_text(source)
+    out, err, _ = mypy.api.run(
+        ["--ignore-missing-imports", "--cache-dir", str(tmp_path / "cache"), str(path)]
+    )
+    assert not err
+    lines = {int(n) for n in re.findall(r"models\.py:(\d+): error", out)}
+    expected = {i for i, s in enumerate(source.splitlines(), 1) if "# error" in s}
+    assert lines == expected, out
+
+
+@pytest.mark.asyncio
+async def test_show_model_define(db, capsys):
+    async def define(table):
+        await danio.manage.show_model_define(db, table)
+        code = capsys.readouterr().out
+        namespace = {}
+        exec(code, namespace)  # noqa: S102
+        model = next(
+            v
+            for v in namespace.values()
+            if isinstance(v, type) and issubclass(v, danio.Model)
+        )
+        db_schema = await model.get_db_schema(db)
+        assert model.table_name == table
+        assert not (model.schema - db_schema).to_sql(SQLITE)
+        for field, db_field in zip(model.schema.fields, db_schema.fields):
+            for name in ("name", "type", "primary", "auto_increment", "not_null"):
+                assert getattr(field, name) == getattr(db_field, name), code
+        return model, code
+
+    await db.execute(
+        "CREATE TABLE user_profile (uid INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " name varchar(20) NOT NULL, note text, price decimal(6,2) NOT NULL,"
+        " created datetime NOT NULL, data json, raw blob NOT NULL, other xyz,"
+        ' "class" int NOT NULL, "schema" int, "a-b" int, "a_b" int, "1a" int)'
+    )
+    model, code = await define("user_profile")
+    assert (
+        code
+        == """\
+import datetime
+import decimal
+import typing
+import danio
+
+
+@danio.model
+class UserProfile(danio.Model):
+    id: int = 0  # not in database
+    uid: danio.Col[int] = danio.col(type="INTEGER", primary=True, auto_increment=True)
+    name: danio.Col[str] = danio.col(type="varchar(20)")
+    note: danio.Col[typing.Optional[str]] = danio.col(type="TEXT")
+    price: danio.Col[decimal.Decimal] = danio.col(danio.DecimalField, type="decimal(6,2)")
+    created: danio.Col[datetime.datetime] = danio.col(type="datetime")
+    data: danio.Col[typing.Optional[typing.Any]] = danio.col(danio.JsonField, type="json")
+    raw: danio.Col[bytes] = danio.col(danio.BytesField, type="BLOB")
+    other: danio.Col[typing.Optional[typing.Any]] = danio.col(danio.Field, type="xyz")
+    class_: danio.Col[int] = danio.col(name="class", type="INT")
+    schema_: danio.Col[typing.Optional[int]] = danio.col(name="schema", type="INT")
+    a_b: danio.Col[typing.Optional[int]] = danio.col(name="a-b", type="INT")
+    a_b_: danio.Col[typing.Optional[int]] = danio.col(name="a_b", type="INT")
+    f_1a: danio.Col[typing.Optional[int]] = danio.col(name="1a", type="INT")
+"""
+    )
+    row = await model(name="a", class_=1).create(database=db)
+    assert (await row.refetch(database=db)).uid == 1
+
+    # class name can't be converted to table name
+    for table in ("Order-1", "1st", "none"):
+        await db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
+        await define(table)
+    with pytest.raises(RuntimeError):
+        await danio.manage.show_model_define(db, "nothing")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    (
+        "    age: danio.Col[int] = danio.col()\n",
+        '    """Doc"""\n\n    # user age\n    age: danio.Col[int] = danio.col()\n',
+        "    pass\n",
+    ),
+)
+async def test_write_model_hints_of_col(db, tmp_path, monkeypatch, body):
+    name = f"col_hints_{uuid.uuid4().hex}"
+    path = tmp_path / f"{name}.py"
+    source = f"import danio\n\n\n@danio.model\nclass Player(danio.Model):\n{body}"
+    path.write_text(source)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module(name)
+
+    await danio.manage.write_model_hints(db, module.Player)
+    result = path.read_text()
+    # only comments are added, file without "import typing" still works
+    assert "    # id: `id` int PRIMARY KEY AUTOINCREMENT" in result
+    assert ("    # age: `age` int" in result) == ("age" in body)
+    assert ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+    exec(result, {"__name__": name})  # noqa: S102
+    # write again, nothing is changed
+    await danio.manage.write_model_hints(db, module.Player)
+    assert path.read_text() == result
+
+
+@pytest.mark.asyncio
+async def test_write_model_hints_after_change_to_col(db, tmp_path, monkeypatch):
+    name = f"col_hints_{uuid.uuid4().hex}"
+    path = tmp_path / f"{name}.py"
+    flag = f"    # {'-' * 20}Danio Hints{'-' * 20}\n"
+    path.write_text(
+        "import typing\nimport danio\n\n\n@danio.model\nclass Player(danio.Model):\n"
+        f"{flag}    AGE: typing.ClassVar[danio.Field]  # old\n"
+        f"    OLD: typing.ClassVar[danio.Field]  # old\n{flag}"
+        "    age: danio.Col[int] = danio.col()\n"
+        "    old: typing.Annotated[int, danio.IntField] = 0\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    await danio.manage.write_model_hints(db, importlib.import_module(name).Player)
+    result = path.read_text()
+    assert result.count(flag) == 2
+    assert "AGE:" not in result and "# old" not in result
+    assert "    # age: `age` int" in result
+    assert "    OLD: typing.ClassVar[danio.Field]  # `old` int" in result

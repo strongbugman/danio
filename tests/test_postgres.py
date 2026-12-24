@@ -2,7 +2,6 @@ import decimal
 import uuid
 import sqlalchemy
 import asyncio
-import dataclasses
 import datetime
 import enum
 import glob
@@ -50,34 +49,21 @@ user_count = 0
 
 @danio.model
 class User(danio.Model):
-    # --------------------Danio Hints--------------------
-    # TABLE NAME: user
-    # TABLE IS MIGRATED!
-    ID: typing.ClassVar[danio.Field]  # "id" serial PRIMARY KEY NOT NULL
-    NAME: typing.ClassVar[danio.Field]  # "name" varchar(255)  NOT NULL
-    AGE: typing.ClassVar[danio.Field]  # "age" int  NOT NULL
-    CREATED_AT: typing.ClassVar[danio.Field]  # "created_at" timestamp without time zone  NOT NULL
-    UPDATED_AT: typing.ClassVar[danio.Field]  # "updated_at" timestamp without time zone  NOT NULL
-    GENDER: typing.ClassVar[danio.Field]  # "gender" int  NOT NULL
-    # --------------------Danio Hints--------------------
-
     class Gender(enum.Enum):
         MALE = 0
         FEMALE = 1
         OTHER = 2
 
-    id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-    name: typing.Annotated[str, danio.CharField(comment="User name")] = ""
-    age: typing.Annotated[int, danio.IntField] = 0
-    created_at: typing.Annotated[
-        datetime.datetime,
-        danio.DateTimeField(type="timestamp without time zone", comment="when created"),
-    ] = dataclasses.field(default_factory=datetime.datetime.now)
-    updated_at: typing.Annotated[
-        datetime.datetime,
-        danio.DateTimeField(type="timestamp without time zone", comment="when updated"),
-    ] = dataclasses.field(default_factory=datetime.datetime.now)
-    gender: typing.Annotated[Gender, danio.IntField(enum=Gender)] = Gender.MALE
+    id: danio.Col[int] = danio.col(primary=True, type="serial")
+    name: danio.Col[str] = danio.col(comment="User name")
+    age: danio.Col[int] = danio.col()
+    created_at: danio.Col[datetime.datetime] = danio.col(
+        type="timestamp without time zone", comment="when created"
+    )
+    updated_at: danio.Col[datetime.datetime] = danio.col(
+        type="timestamp without time zone", comment="when updated"
+    )
+    gender: danio.Col[Gender] = danio.col(danio.IntField)
 
     async def after_create(self):
         global user_count
@@ -159,10 +145,10 @@ async def test_sql():
     with pytest.raises(danio.ValidateException):
         await User().save()
     # read
-    assert await User.where(User.ID == u.id).fetch_one()
+    assert await User.where(User.id == u.id).fetch_one()
     assert await User.where(raw=f"id = {u.id}").fetch_one()
     # read with limit
-    assert await User.where(User.ID == u.id).limit(1).fetch_all()
+    assert await User.where(User.id == u.id).limit(1).fetch_all()
     # read with order by
     assert await User.where().limit(1).order_by(User.name, asc=False).fetch_one()
     assert (
@@ -171,7 +157,7 @@ async def test_sql():
     assert (
         await User.where()
         .limit(1)
-        .order_by(User.NAME, User.ID - 1, asc=False)
+        .order_by(User.name, User.id - 1, asc=False)
         .fetch_one()
     )
     assert (
@@ -239,17 +225,17 @@ async def test_sql():
     assert u.name == "test_user"
     # multi where condition
     assert await User.where(
-        ((User.ID != 1) | (User.NAME != "")) & (User.GENDER == User.Gender.MALE)
+        ((User.id != 1) | (User.name != "")) & (User.gender == User.Gender.MALE)
     ).fetch_all()
-    assert await User.where(User.ID != 1, User.NAME != "", is_and=False).fetch_all()
+    assert await User.where(User.id != 1, User.name != "", is_and=False).fetch_all()
     assert (
-        not await User.where(User.ID != 1, User.NAME != "", is_and=False)
-        .where(User.GENDER == User.Gender.FEMALE)
+        not await User.where(User.id != 1, User.name != "", is_and=False)
+        .where(User.gender == User.Gender.FEMALE)
         .fetch_all()
     )
-    assert await User.where(User.NAME.like("test_%")).fetch_all()
+    assert await User.where(User.name.like("test_%")).fetch_all()
     assert await User.where(
-        User.GENDER.contains([g.value for g in User.Gender])
+        User.gender.contains([g.value for g in User.Gender])
     ).fetch_all()
     # combine condition
     u = await User.where().fetch_one()
@@ -279,9 +265,9 @@ async def test_sql():
 
     @danio.model
     class UserProfile(danio.Model):
-        id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-        user_id: typing.Annotated[int, danio.IntField] = 0
-        level: typing.Annotated[int, danio.IntField] = 0
+        id: danio.Col[int] = danio.col(primary=True, type="serial")
+        user_id: danio.Col[int] = danio.col()
+        level: danio.Col[int] = danio.col()
 
         _table_unique_keys = (("user_id",),)
 
@@ -405,9 +391,9 @@ async def test_bulk_operations():
 async def test_combo_operations():
     @danio.model
     class UserProfile(danio.Model):
-        id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-        user_id: typing.Annotated[int, danio.IntField] = 0
-        level: typing.Annotated[int, danio.IntField] = 0
+        id: danio.Col[int] = danio.col(primary=True, type="serial")
+        user_id: danio.Col[int] = danio.col()
+        level: danio.Col[int] = danio.col()
 
         _table_unique_keys = (("user_id",),)
 
@@ -470,10 +456,10 @@ async def test_combo_operations():
 async def test_schema():
     @danio.model
     class UserProfile(User):
-        id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-        user_id: typing.Annotated[int, danio.IntField] = 0
-        level: typing.Annotated[int, danio.IntField] = 0
-        coins: typing.Annotated[int, danio.IntField] = 0
+        id: danio.Col[int] = danio.col(primary=True, type="serial")
+        user_id: danio.Col[int] = danio.col()
+        level: danio.Col[int] = danio.col()
+        coins: danio.Col[int] = danio.col()
 
         _table_unique_keys: typing.ClassVar = (("user_id",),)
         _table_index_keys: typing.ClassVar = (
@@ -506,8 +492,8 @@ async def test_schema():
 
     @danio.model
     class BaseUserBackpack(User):
-        user_id: typing.Annotated[int, danio.IntField] = 0
-        weight: typing.Annotated[int, danio.IntField] = 0
+        user_id: danio.Col[int] = danio.col()
+        weight: danio.Col[int] = danio.col()
 
         _table_abstracted: typing.ClassVar[bool] = True
 
@@ -518,14 +504,14 @@ async def test_schema():
     @danio.model
     class UserBackpack(BaseUserBackpack):
         id: int = 0
-        pk: typing.Annotated[int, danio.IntField(type="serial", primary=True)] = 0
+        pk: danio.Col[int] = danio.col(type="serial", primary=True)
 
     # db name
     @danio.model
     class UserBackpack2(BaseUserBackpack):
-        id: typing.Annotated[int, danio.IntField(type="serial", primary=True)] = 0
-        user_id: typing.Annotated[int, danio.IntField(name="user_id2")] = 0
-        weight: typing.Annotated[int, danio.IntField] = 0
+        id: danio.Col[int] = danio.col(type="serial", primary=True)
+        user_id: danio.Col[int] = danio.col(name="user_id2")
+        weight: danio.Col[int] = danio.col()
 
     sql = UserBackpack2.schema.to_sql(type=db.type)
     assert "user_id2" in sql
@@ -547,9 +533,9 @@ async def test_schema():
 
         @danio.model
         class UserBackpack3(BaseUserBackpack):
-            id: typing.Annotated[int, danio.IntField(type="serial", primary=True)] = 0
-            user_id: typing.Annotated[int, danio.IntField(name="user_id2")] = 0
-            weight: typing.Annotated[int, danio.IntField] = 0
+            id: danio.Col[int] = danio.col(type="serial", primary=True)
+            user_id: danio.Col[int] = danio.col(name="user_id2")
+            weight: danio.Col[int] = danio.col()
 
             _table_index_keys = (("wrong_id"),)
 
@@ -558,10 +544,10 @@ async def test_schema():
 async def test_migrate():
     @danio.model
     class UserProfile(User):
-        id: typing.Annotated[int, danio.IntField(type="serial", primary=True)] = 0
-        user_id: typing.Annotated[int, danio.IntField()] = 0
-        coins: typing.Annotated[int, danio.IntField()] = 0
-        level: typing.Annotated[int, danio.IntField()] = 0
+        id: danio.Col[int] = danio.col(type="serial", primary=True)
+        user_id: danio.Col[int] = danio.col()
+        coins: danio.Col[int] = danio.col()
+        level: danio.Col[int] = danio.col()
 
         _table_unique_keys: typing.ClassVar = (("user_id",),)
         _table_index_keys: typing.ClassVar = (
@@ -640,10 +626,10 @@ async def test_manage():
         COINS: typing.ClassVar[danio.Field]  # "coins" int  NOT NULL
         LEVEL: typing.ClassVar[danio.Field]  # "level" int  NOT NULL
         # --------------------Danio Hints--------------------
-        id: typing.Annotated[int, danio.IntField(type="serial", primary=True)] = 0
-        user_id: typing.Annotated[int, danio.IntField()] = 0
-        coins: typing.Annotated[int, danio.IntField()] = 0
-        level: typing.Annotated[int, danio.IntField()] = 1
+        id: danio.Col[int] = danio.col(type="serial", primary=True)
+        user_id: danio.Col[int] = danio.col()
+        coins: danio.Col[int] = danio.col()
+        level: danio.Col[int] = danio.col(default=1)
 
     # generate all
     assert not await danio.manage.make_migration(db, [User], "./tests/migrations")
@@ -660,8 +646,8 @@ async def test_custom_primary_key_name():
     @danio.model
     class Ticket(danio.Model):
         id: int = 0
-        uid: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-        name: typing.Annotated[str, danio.CharField(comment="it's name")] = ""
+        uid: danio.Col[int] = danio.col(primary=True, type="serial")
+        name: danio.Col[str] = danio.col(comment="it's name")
 
     Ticket.schema.fields = [f for f in Ticket.schema.fields if f.name != "id"]
     for sql in Ticket.schema.to_sql(type=db.type).split(";"):
@@ -679,15 +665,15 @@ async def test_custom_primary_key_name():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conn", [db, db2])
-async def test_get_db_schema_of_existing_table(conn, caplog):
+async def test_get_db_schema_of_existing_table(conn, caplog, capsys):
     @danio.model
     class Existing(danio.Model):
-        id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-        user_id: typing.Annotated[str, danio.CharField(name="userId")] = ""
-        price: typing.Annotated[int, danio.DecimalField(type="decimal(6, 2)")] = 0
-        tags: typing.Annotated[list, danio.Field(type="text[]")] = dataclasses.field(
-            default_factory=list
+        id: danio.Col[int] = danio.col(primary=True, type="serial")
+        user_id: danio.Col[str] = danio.col(name="userId")
+        price: danio.Col[decimal.Decimal] = danio.col(
+            danio.DecimalField, type="decimal(6, 2)"
         )
+        tags: danio.Col[list] = danio.col(danio.Field, type="text[]", default=list)
 
         _table_index_keys: typing.ClassVar = (("user_id",),)
         _table_unique_keys: typing.ClassVar = (("price", "user_id"),)
@@ -726,6 +712,17 @@ async def test_get_db_schema_of_existing_table(conn, caplog):
     ]
     assert "lower_idx" in caplog.text
     assert "part_uiq" in caplog.text
+    # model code printed by danio is same as the table
+    capsys.readouterr()
+    await danio.manage.show_model_define(conn, "existing")
+    namespace = {}
+    exec(capsys.readouterr().out, namespace)
+    shown = namespace["Existing"].schema
+    assert not (danio.Schema("existing", fields=shown.fields) - danio.Schema("existing", fields=schema.fields)).to_sql(conn.type)
+    for f1, f2 in zip(shown.fields, schema.fields):
+        assert (f1.name, f1.primary, f1.auto_increment, f1.not_null, f1.comment) == (
+            f2.name, f2.primary, f2.auto_increment, f2.not_null, f2.comment
+        )
     assert not await danio.manage.make_migration(
         conn, [Existing], "./tests/migrations"
     )
@@ -737,9 +734,11 @@ async def test_json_field_storage(conn):
     @danio.model
     class JsonDoc(danio.Model):
         table_name: typing.ClassVar[str] = "json_doc"
-        id: typing.Annotated[int, danio.IntField(primary=True, auto_increment=True, type="serial")] = 0
-        text: typing.Annotated[typing.Any, danio.JsonField(not_null=False, default=None)] = None
-        data: typing.Annotated[typing.Any, danio.JsonField(type="jsonb", not_null=False, default=None)] = None
+        id: danio.Col[int] = danio.col(primary=True, auto_increment=True, type="serial")
+        text: danio.Col[typing.Optional[typing.Any]] = danio.col(danio.JsonField)
+        data: danio.Col[typing.Optional[typing.Any]] = danio.col(
+            danio.JsonField, type="jsonb"
+        )
 
     await conn.execute(JsonDoc.schema.to_sql(type=conn.type))
     value = {"k": "日本語😀"}
@@ -789,3 +788,20 @@ async def test_execute_text_stores_same_values(conn):
             row = await connection.fetch_one(f"SELECT a, b FROM {table}")
             assert row[0] == row[1], type_
             assert value is None or row[0] is not None, type_
+
+
+@pytest.mark.asyncio
+async def test_save_checks_row_and_compound_expression():
+    u = await User(name="test_user", age=10).save()
+    # same values, MySQL returns 0 as rowcount
+    await u.save(fields=[User.name])
+    async with User.get_database(danio.Operation.UPDATE).transaction():
+        await u.save(fields=[User.name])
+    await User.where(User.id == u.id).update(age=(User.age + 1) * 2)
+    assert (await u.refetch()).age == 22
+    # row is gone
+    await u.delete()
+    with pytest.raises(danio.exception.NotFound):
+        await u.save()
+    await u.save(force_insert=True)
+    assert await User.where(User.id == u.id).fetch_count() == 1

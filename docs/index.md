@@ -16,7 +16,7 @@ Designed with modern developers in mind, Danio aims to make database interaction
 
 * **⚡ Async First**: Built from the ground up for `asyncio` using standard async/await paradigms.
 * **📦 Dataclasses Core**: Leverages Python's native `dataclasses` for clean, lightweight model schemas.
-* **🛡️ Type-Safety**: 100% type hints everywhere. Auto-generated stubs (`Danio Hints`) ensure flawless IDE autocompletion.
+* **🛡️ Type-Safety**: Fields are defined by `danio.Col[int]`. Wrong field names and value types in query conditions are reported by mypy and pyright, no plugin or generated code needed.
 * **🧠 Prevent Out-Of-Memory**: Designed with memory limits in mind, allowing easy customization of Fields and Model serialization.
 * **🚀 Comprehensive CRUD**: Simple query-chaining, transaction support, connection-pooling, and table locks.
 * **🔔 Lifecycle Signals**: Built-in hooks like `before_create`, `after_create`, `before_update`, etc.
@@ -54,10 +54,9 @@ Full documentation, guides, and tutorials can be found at:
 ## ⚡ Glance
 
 ```python
-import dataclasses
-import enum
-import typing
 import datetime
+import enum
+
 import danio
 
 # 1. Establish Database Connection
@@ -69,43 +68,25 @@ db = danio.Database(
     connect_timeout=60,
 )
 
-# 2. Define Model using Python Type-Hints and PEP 593 Annotated Fields
+# 2. Define Model: User.age is a field for queries, user.age is int
 @danio.model
 class User(danio.Model):
-    # Auto-generated and maintained by danio:
-    # --------------------Danio Hints--------------------
-    # TABLE NAME: user
-    # TABLE IS MIGRATED!
-    ID: typing.ClassVar[danio.Field]          # "id" serial PRIMARY KEY NOT NULL
-    NAME: typing.ClassVar[danio.Field]        # "name" varchar(255)  NOT NULL
-    AGE: typing.ClassVar[danio.Field]         # "age" int  NOT NULL
-    CREATED_AT: typing.ClassVar[danio.Field]  # "created_at" timestamp  NOT NULL
-    UPDATED_AT: typing.ClassVar[danio.Field]  # "updated_at" timestamp  NOT NULL
-    GENDER: typing.ClassVar[danio.Field]      # "gender" int  NOT NULL
-    # --------------------Danio Hints--------------------
-
     class Gender(enum.Enum):
         MALE = 0
         FEMALE = 1
         OTHER = 2
 
-    id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-    name: typing.Annotated[str, danio.CharField(comment="User name")] = ""
-    age: typing.Annotated[int, danio.IntField] = 0
-    created_at: typing.Annotated[
-        datetime.datetime,
-        danio.DateTimeField(type="timestamp without time zone", comment="Created time"),
-    ] = dataclasses.field(default_factory=datetime.datetime.now)
-    updated_at: typing.Annotated[
-        datetime.datetime,
-        danio.DateTimeField(type="timestamp without time zone", comment="Updated time"),
-    ] = dataclasses.field(default_factory=datetime.datetime.now)
-    gender: typing.Annotated[Gender, danio.IntField(enum=Gender)] = Gender.MALE
+    # "id" is inherited from danio.Model
+    name: danio.Col[str] = danio.col(comment="User name")
+    age: danio.Col[int] = danio.col()
+    created_at: danio.Col[datetime.datetime] = danio.col(comment="Created time")
+    updated_at: danio.Col[datetime.datetime] = danio.col(comment="Updated time")
+    gender: danio.Col[Gender] = danio.col(danio.IntField)
 
     # Lifecycle Hooks
     async def before_update(self, validate=True):
         self.updated_at = datetime.datetime.now()
-        await super().before_update(validate=True)
+        await super().before_update(validate=validate)
 
     async def validate(self):
         await super().validate()
@@ -123,18 +104,18 @@ async def main():
     print(f"Created user ID: {user.id}")
 
     # ---- Read (Type-safe Queries) ----
-    user = await User.where(User.NAME == "batman").fetch_one()
+    user = await User.where(User.name == "batman").must_fetch_one()
 
     # ---- Update ----
     user.gender = User.Gender.MALE
     await user.save()
 
     # ---- Advanced Query Chaining ----
-    active_users = await User.where(User.AGE > 18).limit(10).order_by(User.NAME).fetch_all()
+    active_users = await User.where(User.age > 18).limit(10).order_by(User.name).fetch_all()
 
     # ---- Complex Expression Updates ----
     # Increment all matching users' ages atomically
-    await User.where(User.ID == 1).update(age=(User.AGE + 1))
+    await User.where(User.id == 1).update(age=User.age + 1)
 
     # ---- Bulk Operations ----
     users_to_create = [User(name=f"user_{i}", age=20) for i in range(10)]
@@ -142,7 +123,8 @@ async def main():
 
     # ---- Upsert (Create or Update) ----
     user, created, updated = await User(id=1, name="updated_name").create_or_update(
-        key_fields=(User.ID,)
+        key_fields=(User.id,),
+        update_fields=(User.name,),  # other fields are kept
     )
 ```
 

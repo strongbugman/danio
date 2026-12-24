@@ -53,6 +53,9 @@ test = [
 where = ["."]
 include = ["danio*"]
 
+[tool.setuptools.package-data]
+danio = ["py.typed"]
+
 [tool.ruff]
 line-length = 88
 target-version = "py39"

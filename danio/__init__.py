@@ -10,6 +10,7 @@ from .schema import (
     BoolField,
     BytesField,
     CharField,
+    Col,
     DateField,
     DateTimeField,
     DecimalField,
@@ -26,6 +27,7 @@ from .schema import (
     TimeField,
     TinyIntField,
     V,
+    col,
     field,
 )
 
@@ -37,6 +39,7 @@ __all__ = (
     "BoolField",
     "BytesField",
     "CharField",
+    "Col",
     "Database",
     "DateField",
     "DateTimeField",
@@ -58,6 +61,7 @@ __all__ = (
     "V",
     "ValidateException",
     "__version__",
+    "col",
     "field",
     "id_to_many",
     "id_to_one",

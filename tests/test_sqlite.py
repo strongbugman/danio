@@ -16,43 +16,23 @@ danio.Model.DATABASE.set(db)
 
 @danio.model
 class User(danio.Model):
-    # --------------------Danio Hints--------------------
-    # TABLE NAME: user
-    # TABLE IS MIGRATED!
-    ID: typing.ClassVar[danio.Field]  # `id` INTEGER PRIMARY KEY AUTOINCREMENT 
-    NAME: typing.ClassVar[danio.Field]  # `name` CHAR(255)   NOT NULL
-    AGE: typing.ClassVar[danio.Field]  # `age` int   NOT NULL
-    GENDER: typing.ClassVar[danio.Field]  # `gender` int   NOT NULL
-    # TABLE INDEX: name_5724_idx(name)
-    # TABLE UNIQUE INDEX: name_id_2581_uiq(name,id)
-    # --------------------Danio Hints--------------------
-
     class Gender(enum.Enum):
         MALE = 0
         FEMALE = 1
         OTHER = 2
 
-    id: typing.Annotated[
-        int,
-        danio.IntField(primary=True, auto_increment=True, default=0, type="INTEGER"),
-    ] = 0
-    name: typing.Annotated[str, danio.CharField(type="CHAR(255)")] = ""
-    age: typing.Annotated[int, danio.IntField] = 0
-    gender: typing.Annotated[Gender, danio.IntField(enum=Gender)] = Gender.MALE
+    id: danio.Col[int] = danio.col(primary=True, auto_increment=True, type="INTEGER")
+    name: danio.Col[str] = danio.col(type="CHAR(255)")
+    age: danio.Col[int] = danio.col()
+    gender: danio.Col[Gender] = danio.col(danio.IntField)
     _table_index_keys = (("name",),)
     _table_unique_keys = (("name", "id"),)
 
 
 @danio.model
 class SurfSpot(danio.Model):
-    # --------------------Danio Hints--------------------
-    # TABLE NAME: surf_spot
-    # TABLE IS MIGRATED!
-    ID: typing.ClassVar[danio.Field]  # `id` text PRIMARY KEY  
-    NAME: typing.ClassVar[danio.Field]  # `name` CHAR(255)   NOT NULL
-    # --------------------Danio Hints--------------------
-    id: typing.Annotated[str, danio.TextField(primary=True)] = ""
-    name: typing.Annotated[str, danio.CharField(type="CHAR(255)")] = ""
+    id: danio.Col[str] = danio.col(danio.TextField, primary=True)
+    name: danio.Col[str] = danio.col(type="CHAR(255)")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -100,7 +80,7 @@ async def test_sql():
     await u.save(force_insert=True)
     assert u.id == 10
     # read
-    assert await User.where(User.ID == u.id).fetch_one()
+    assert await User.where(User.id == u.id).fetch_one()
     assert await User.where(raw=f"id = {u.id}").fetch_one()
     # read with limit
     assert await User.where(User.id == u.id).limit(1).fetch_all()
@@ -262,14 +242,11 @@ async def test_bulk_operations():
 async def test_combo_operations():
     @danio.model
     class UserProfile(danio.Model):
-        id: typing.Annotated[
-            int,
-            danio.IntField(
-                primary=True, auto_increment=True, default=0, type="INTEGER"
-            ),
-        ] = 0
-        user_id: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
-        level: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
+        id: danio.Col[int] = danio.col(
+            primary=True, auto_increment=True, type="INTEGER"
+        )
+        user_id: danio.Col[int] = danio.col(type="INTEGER")
+        level: danio.Col[int] = danio.col(type="INTEGER")
 
         _table_unique_keys = (("user_id",),)
 
@@ -331,9 +308,9 @@ async def test_combo_operations():
 async def test_schema():
     @danio.model
     class UserProfile(User):
-        user_id: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
-        level: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
-        coins: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
+        user_id: danio.Col[int] = danio.col(type="INTEGER")
+        level: danio.Col[int] = danio.col(type="INTEGER")
+        coins: danio.Col[int] = danio.col(type="INTEGER")
 
         _table_unique_keys: typing.ClassVar = (("user_id",),)
         _table_index_keys: typing.ClassVar = (
@@ -363,11 +340,8 @@ async def test_schema():
 async def test_get_db_schema_skips_sqlite_autoindex_for_text_primary_key():
     @danio.model
     class TextPrimaryKeyModel(danio.Model):
-        id: typing.Annotated[
-            str,
-            danio.CharField(primary=True, type="TEXT"),
-        ] = ""
-        name: typing.Annotated[str, danio.CharField(type="CHAR(255)")] = ""
+        id: danio.Col[str] = danio.col(primary=True, type="TEXT")
+        name: danio.Col[str] = danio.col(type="CHAR(255)")
 
     async with db.connection() as connection:
         async with connection._connection._connection.cursor() as cursor:
@@ -409,9 +383,9 @@ async def test_migrate():
         # TABLE INDEX: (level)
         # TABLE UNIQUE INDEX: (user_id)
         # --------------------Danio Hints--------------------
-        user_id: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
-        level: typing.Annotated[int, danio.IntField(type="INTEGER")] = 1
-        coins: typing.Annotated[int, danio.IntField(type="INTEGER")] = 0
+        user_id: danio.Col[int] = danio.col(type="INTEGER")
+        level: danio.Col[int] = danio.col(type="INTEGER", default=1)
+        coins: danio.Col[int] = danio.col(type="INTEGER")
 
         _table_unique_keys: typing.ClassVar = (("user_id",),)
         _table_index_keys: typing.ClassVar = (

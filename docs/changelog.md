@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.0 (2026-12-24)
+
+Please check "Behavior changes" before upgrading from 0.9.2 if you use `save()` to insert rows with given primary key.
+
+### Features
+
+* New way to define fields: `age: danio.Col[int] = danio.col()`. `User.age` is a field and `user.age` is `int` for type checkers, without generated hints. Wrong field names and value types in `where()` are reported by mypy and pyright. `Annotated` and `danio.field` are still supported. See [Define Model](model_definition.md).
+* `write_model_hints()` writes only comments for `Col` fields, like ``# age: `age` int NOT NULL``. Other fields are same as before.
+* `id` of `danio.Model` is defined by `Col` too, so type checkers know `User.id` is a field. If a model redefines `id` by `Annotated` or `danio.field`, it still works, but pyright in standard mode reports `reportIncompatibleVariableOverride`. Use `Col` to fix it.
+* Danio has `py.typed` now, so type checkers use its type hints. They may report new errors in your code.
+
+### Fixes
+
+* `danio.manage.show_model_define()` printed code which can't be used for many tables: primary key, auto increment, nullable and comment were lost, types of time fields were wrong. Now it prints `Col` definitions which are same as the table. Indexes are still not included.
+* Expressions lost parentheses: `(User.age + 1) * 2` was `age + 1 * 2` in SQL and got wrong result.
+
+### Behavior changes
+
+* `save()` raises `danio.exception.NotFound` if primary key is set but the row does not exist. It returned as if saved before. To insert a row with given primary key, use `save(force_insert=True)` or `create()`. `update()` still returns `False`.
+
 ## 0.9.2 (2026-12-24)
 
 ### Fixes

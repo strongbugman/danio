@@ -1,7 +1,12 @@
 import ast
+import dataclasses
+import decimal
 import inspect
+import json
+import keyword
 import logging
 import os
+import re
 import tokenize
 import typing
 from datetime import datetime
@@ -9,6 +14,7 @@ from datetime import datetime
 from . import utils
 from .database import Database
 from .model import Model
+from .schema import BytesField, Col, DecimalField
 
 
 def get_models(paths: typing.List[str]) -> typing.List[typing.Type[Model]]:
@@ -153,10 +159,19 @@ async def write_model_hints(
         f"# TABLE NAME: {model_cls.table_name}",
         f"# TABLE IS {'NOT ' if not migrated else ''}MIGRATED!",
     ]
+    col_names = {
+        f.name
+        for f in dataclasses.fields(model_cls)  # type: ignore[arg-type]
+        if isinstance(f.default, Col)
+    }
     for f in model_cls.schema.fields:
         # comment of field may have many lines
         sql = " ".join(f.to_sql(db.type).splitlines())
-        hints.append(f"{f.model_name.upper()}: {type_hint}  # {sql}")
+        if f.model_name in col_names:
+            # type checkers know it already, and the file may not import typing
+            hints.append(f"# {f.model_name}: {sql}")
+        else:
+            hints.append(f"{f.model_name.upper()}: {type_hint}  # {sql}")
     for idx in model_cls.schema.indexes:
         hints.append(
             f"# TABLE {'UNIQUE ' if idx.unique else ''}INDEX: {idx.name if migrated else ''}({','.join(f.name for f in idx.fields)})"
@@ -183,13 +198,79 @@ async def show_model_define(
     db: Database,
     table: str,
 ):
+    """Print model code of an existing table, indexes are not included"""
     schema = await type("ModelCls", (Model,), {"table_name": table}).get_db_schema(db)  # type: ignore
     if not schema:
         raise RuntimeError(f"table {table} not founded!")
-    defines = ["@danio.model", f"class {table}(danio.Model):"]
-    for field in schema.fields:
-        defines.append(
-            f'  {field.name}: typing.Annotated[{field.default.__class__.__name__}, danio.{field.__class__.__name__}(type="{field.type}")] = {field.default_value!r}'
-        )
 
-    print("\n".join(defines))
+    # user_profile -> UserProfile
+    cls_name = "".join(s[:1].upper() + s[1:] for s in re.split(r"\W|_", table))
+    if not cls_name.isidentifier() or keyword.iskeyword(cls_name):
+        cls_name = f"Table{cls_name}"
+    lines = []
+    if type(cls_name, (Model,), {}).get_table_name() != table:  # type: ignore[attr-defined]
+        lines.append(f"table_name: typing.ClassVar[str] = {_quote(table)}")
+    if all(f.name != "id" for f in schema.fields):
+        lines.append("id: int = 0  # not in database")
+
+    python_types = {
+        **{v: k for k, v in Col.FIELD_CLASSES.items()},
+        DecimalField: decimal.Decimal,
+        BytesField: bytes,
+    }
+    names: typing.Set[str] = set()
+    for field in schema.fields:
+        # "a-b" -> a_b, "class" -> class_, "save" -> save_
+        name = re.sub(r"\W", "_", field.name)
+        if not name.isidentifier():
+            name = f"f_{name}"
+        while (
+            keyword.iskeyword(name)
+            or name in names
+            or (name != "id" and hasattr(Model, name))
+        ):
+            name += "_"
+        names.add(name)
+
+        field_cls = field.__class__
+        python_type = python_types.get(field_cls)
+        if not python_type:
+            hint = "typing.Any"
+        elif python_type.__module__ == "builtins":
+            hint = python_type.__name__
+        else:
+            hint = f"{python_type.__module__}.{python_type.__name__}"
+        if not field.not_null:
+            hint = f"typing.Optional[{hint}]"
+
+        params = []
+        if python_type not in Col.FIELD_CLASSES:
+            params.append(f"danio.{field_cls.__name__}")
+        if name != field.name:
+            params.append(f"name={_quote(field.name)}")
+        field_type = field.type
+        auto_increment = field.auto_increment
+        if auto_increment and db.type == Database.Type.POSTGRES:
+            # integer -> serial, bigint -> bigserial
+            field_type = re.sub(r"int(eger)?$", "serial", field_type)
+            auto_increment = False
+        params.append(f"type={_quote(field_type)}")
+        if field.primary:
+            params.append("primary=True")
+        if auto_increment:
+            params.append("auto_increment=True")
+        if field.comment:
+            params.append(f"comment={_quote(field.comment)}")
+        lines.append(f"{name}: danio.Col[{hint}] = danio.col({', '.join(params)})")
+
+    code = "\n".join(f"    {line}" for line in lines)
+    modules = [m for m in ("datetime", "decimal", "typing") if f"{m}." in code]
+    print(
+        "\n".join(f"import {m}" for m in [*modules, "danio"])
+        + f"\n\n\n@danio.model\nclass {cls_name}(danio.Model):\n{code}"
+    )
+
+
+def _quote(value: str) -> str:
+    """Python string literal in double quotes"""
+    return json.dumps(value, ensure_ascii=False)

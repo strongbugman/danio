@@ -29,7 +29,7 @@ Danio use PostgreSQL's `serial` type as a auto increment field, so we should cha
 ```python
 @danio.model
 class BasePostgreSQLModel(danio.Model):
-    id: int = danio.field(danio.IntField, primary=True, type="serial", comment="primary key")
+    id: danio.Col[int] = danio.col(primary=True, type="serial", comment="primary key")
 ```
 
 The primary field can have any name, its value will be set to the instance after `create` and `bulk_create`.
@@ -38,10 +38,8 @@ The primary field can have any name, its value will be set to the instance after
 
 For PostgreSQL we may need change danio's field type define, like `timestamp`:
 ```python
-updated_at: datetime.datetime = danio.field(
-    danio.DateTimeField,
-    type="timestamp without time zone",
-    comment="when created",
+updated_at: danio.Col[datetime.datetime] = danio.col(
+    type="timestamp without time zone", comment="when updated"
 )
 ```
 

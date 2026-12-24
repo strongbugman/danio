@@ -19,7 +19,7 @@ Changes made in `before_create`, `before_update` and `before_save` will be saved
 ```python
 @danio.model
 class User(danio.Model):
-    name: typing.Annotated[str, danio.CharField] = ""
+    name: danio.Col[str] = danio.col()
 
     async def before_save(self):
         await super().before_save()
@@ -37,8 +37,8 @@ eg:
 count = 0
 @danio.model
 class Pet(danio.Model):
-    name: str = danio.field(danio.CharField)
-    age: int = danio.field(danio.IntField)
+    name: danio.Col[str] = danio.col()
+    age: danio.Col[int] = danio.col()
     code: str = ""
 
     def after_init(self):
@@ -46,10 +46,12 @@ class Pet(danio.Model):
         self.code = f"{self.name}_{self.age}"
     
     async def after_create(self):
+        global count
         await super().after_create()
         count += 1
     
     async def after_delete(self):
+        global count
         await super().after_delete()
         count -= 1
 ```

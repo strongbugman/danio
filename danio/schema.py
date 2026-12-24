@@ -11,7 +11,7 @@ import random
 import re
 import typing
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import sqlalchemy
 
@@ -314,6 +314,123 @@ def field(
         enum=enum,
         **extras,
     )
+
+
+class Col(Field, typing.Generic[T]):
+    """Column declared by annotation, visible to type checkers
+
+    age: Col[int] = col()  ->  User.age is Col[int], user.age is int
+
+    Only a declaration: every model gets its own Field made by to_field(), so
+    User.age is an IntField at runtime. The descriptor methods are for type checkers,
+    instances keep values in their __dict__ like any other dataclass.
+    """
+
+    # types which need more information, like precision or length, are not here
+    FIELD_CLASSES: typing.ClassVar[typing.Dict[typing.Any, typing.Type[Field]]] = {
+        int: IntField,
+        bool: BoolField,
+        float: FloatField,
+        str: CharField,
+        timedelta: TimeField,
+        date: DateField,
+        datetime: DateTimeField,
+    }
+
+    def __init__(
+        self,
+        field_cls: typing.Optional[typing.Type[Field]] = None,
+        **options: typing.Any,
+    ) -> None:
+        super().__init__()
+        self._field_cls = field_cls
+        self._options = options
+
+    def to_field(self, model_name: str, hint: typing.Any) -> Field:
+        """Col[Optional[int]] -> IntField(not_null=False, default=None)"""
+        if typing.get_origin(hint) is not Col:
+            raise exception.SchemaException(
+                f"{model_name}: col() needs Col[...] annotation, not {hint}"
+            )
+        value_type = typing.get_args(hint)[0]
+        # Optional[int] and int | None
+        nullable = type(None) in typing.get_args(value_type)
+        if nullable:
+            types = [t for t in typing.get_args(value_type) if t is not type(None)]
+            value_type = types[0] if len(types) == 1 else None
+        options = {"name": model_name, **self._options, "not_null": not nullable}
+        if isinstance(value_type, type) and issubclass(value_type, enum.Enum):
+            if nullable:
+                raise exception.SchemaException(
+                    f"{model_name}: nullable enum is not supported"
+                )
+            options["enum"] = value_type
+        if nullable:
+            options.setdefault("default", None)
+        field_cls = self._field_cls or self.FIELD_CLASSES.get(value_type)
+        if not field_cls:
+            raise exception.SchemaException(
+                f"{model_name}: can't choose field for {hint}, use col(danio.XxxField)"
+            )
+        result = field(field_cls, **options)
+        result.model_name = model_name
+        return result
+
+    if typing.TYPE_CHECKING:
+
+        @typing.overload
+        def __get__(self, obj: None, owner: typing.Any) -> Col[T]: ...
+        @typing.overload
+        def __get__(self, obj: object, owner: typing.Any) -> T: ...
+        def __get__(self, obj: typing.Any, owner: typing.Any) -> typing.Any: ...
+
+        def __set__(self, obj: typing.Any, value: T) -> None: ...
+
+        def __eq__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def __ne__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def __gt__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def __ge__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def __lt__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def __le__(  # type: ignore[override]
+            self, other: typing.Union[T, Field, SQLMarker]
+        ) -> SQLExpression: ...
+        def contains(  # type: ignore[override]
+            self, values: typing.Union[typing.Iterable[T], SQLMarker]
+        ) -> SQLExpression: ...
+
+
+def col(
+    field_cls: typing.Optional[typing.Type[Field]] = None,
+    *,
+    type: str = "",
+    name: str = "",
+    comment: str = "",
+    default: typing.Any = Field.FieldDefault,
+    primary: bool = False,
+    auto_increment: bool = False,
+) -> typing.Any:
+    """Define a Col[...] field, NOT NULL and enum are from the annotation"""
+    options: typing.Dict[str, typing.Any] = {
+        "type": type,
+        "comment": comment,
+        "primary": primary,
+        "auto_increment": auto_increment,
+    }
+    if name:
+        options["name"] = name
+    if default is not Field.FieldDefault:
+        options["default"] = default
+    return Col(field_cls, **options)
 
 
 @dataclasses.dataclass
@@ -715,7 +832,10 @@ class SQLExpression(SQLMarker):
         assert self.field
 
         sql = f"{type.quote(self.field.name)}"
-        for op, value in self.values:
+        for i, (op, value) in enumerate(self.values):
+            if i:
+                # everything before is the left operand: (a + 1) * 2, not a + 1 * 2
+                sql = f"({sql})"
             if op == self.Operator.IN:
                 if isinstance(value, SQLMarker):
                     sql += f" {op.value} ({self._parse(value, type=type)})"
@@ -730,7 +850,7 @@ class SQLExpression(SQLMarker):
             ):
                 sql += " IS NULL" if op == self.Operator.EQ else " IS NOT NULL"
             elif isinstance(value, SQLExpression):
-                sql = f"({sql}) {op.value} ({self._parse(value, type=type)})"
+                sql += f" {op.value} ({self._parse(value, type=type)})"
             else:
                 sql += f" {op.value} {self._parse(value, type=type)}"
         return sql

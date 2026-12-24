@@ -12,9 +12,7 @@ We may need change danio's field type define to `INTEGER` for primary field:
 ```python
 @danio.model
 class BaseSQLiteModel(danio.Model):
-    id: int = danio.field(
-        danio.IntField, primary=True, auto_increment=True, type="INTEGER"
-    )
+    id: danio.Col[int] = danio.col(primary=True, auto_increment=True, type="INTEGER")
 ```
 
 ## For Update/Share

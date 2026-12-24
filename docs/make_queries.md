@@ -75,8 +75,24 @@ await Cat(name="dangdang", age=5).create()
 await Cat(id=1, name="dangdang", age=5).update()
 await Cat(name="dangdang", age=5).save()  # call create
 await Cat(id=1, name="dangdang", age=5).save()  # call update
+await Cat(id=1, name="dangdang", age=5).save(force_insert=True)  # call create
 await Cat(id=1).delete()
 ```
+
+`save()` raises `danio.exception.NotFound` if primary key is set but the row does not exist.
+
+**`save()` and `update()` write all fields by default**, because the instance does not know which fields were loaded or changed. Pass `fields` to write only what you changed:
+
+```python
+cat = await Cat.where(Cat.id == 1).fetch_one(fields=[Cat.id, Cat.name])
+cat.name = "new"
+await cat.save()  # wrong: age was not loaded, it is overwritten by default value
+await cat.save(fields=[Cat.name])  # right
+```
+
+It also keeps changes made by others to other fields after the row was read. If the same field may be changed at the same time, use `for_update()` in transaction, or `Cat.where(Cat.id == 1).update(age=Cat.age + 1)`.
+
+Fields changed in hooks like `before_update()`, eg: `updated_at`, are written only if they are in `fields` too.
 
 ### `database` and `fields` params
 

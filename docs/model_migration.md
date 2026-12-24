@@ -36,6 +36,28 @@ USE `test`;
 ALTER TABLE `log` MODIFY `data` TEXT NOT NULL  COMMENT '';
 ```
 
+## Get Model Code From Table
+
+`danio.manage.show_model_define`:
+```python
+async def show_model_define(db: Database, table: str)
+```
+
+This function will print model code of an existing table, indexes are not included, eg:
+```python
+import typing
+import danio
+
+
+@danio.model
+class UserProfile(danio.Model):
+    id: danio.Col[int] = danio.col(type="int", primary=True, auto_increment=True)
+    name: danio.Col[str] = danio.col(type="varchar(255)", comment="User name")
+    note: danio.Col[typing.Optional[str]] = danio.col(type="text")
+```
+
+If a column name can't be used in model, like `class` or `save`, the field will be `class_` with `name="class"`.
+
 ## Get Code Models
 
 `danio.manage.get_models`:

@@ -12,6 +12,7 @@ class Field:
     type: str = ""
     primary: bool = False
     auto_increment: bool = False
+    not_null: bool = True
     comment: str = ""
     enum: typing.Optional[typing.Type[enum.Enum]] = None
 
@@ -26,9 +27,16 @@ class Field:
 
 Danio will set field type to `TYPE` class var by default, eg:
 ```python
-@dataclasses.dataclass
+@dataclasses.dataclass(eq=False)
 class MyIntField(danio.IntField):
-    TYPE = "int(10)"
+    TYPE: typing.ClassVar[str] = "int(10)"
+```
+
+`eq=False` is required, `==` can't be used in query conditions otherwise.
+
+Then use it in model:
+```python
+age: danio.Col[int] = danio.col(MyIntField)
 ```
 
 ## Custom raw type conversion
@@ -41,7 +49,7 @@ Danio use `Field.to_python` and `Field.to_database` to convert field value type 
 Let's see `danio.JsonField` definition:
 ```python
 @dataclasses.dataclass(eq=False)
-class JsonField(Field):
+class JsonField(danio.Field):
     TYPE: typing.ClassVar[str] = "varchar(2048)"
 
     default: typing.Any = dataclasses.field(default_factory=dict)

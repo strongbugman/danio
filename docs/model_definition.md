@@ -1,93 +1,164 @@
 # Define Model
 
-Danio use python's dataclasses as model layer.A danio model is basically a `dataclass` instance with special method and variable.
+Danio use python's dataclasses as model layer. A danio model is basically a `dataclass` with special method and variable.
 
 ## Field
 
-Danio use `danio.field` function to define a field in model
+Define a field by `danio.Col[<python type>]` and `danio.col()`:
 
 ```python
-def field(
-    field_cls=Field,
-    type="",
-    name="",
-    comment="",
-    default=Field.FieldDefault,
-    primary=False,
-    auto_increment=False,
-    not_null=True,
-    enum: typing.Optional[typing.Type[enum.Enum]] = None,
-) -> typing.Any
-```
+import enum
+import typing
 
-eg:
-
-```python
 import danio
 
 @danio.model
 class Cat(danio.Model):
-    id: int = danio.field(IntField, primary=True, auto_increment=True)
-    name: str = danio.field(danio.CharField, comment="cat name")
-    age: int = danio.field(danio.IntField)
+    class Gender(enum.Enum):
+        MALE = 0
+        FEMALE = 1
+
+    name: danio.Col[str] = danio.col(comment="cat name")
+    age: danio.Col[int] = danio.col()
+    note: danio.Col[typing.Optional[str]] = danio.col(danio.TextField)
+    gender: danio.Col[Gender] = danio.col(danio.IntField)
 ```
-There are the corresponding database table schema:
+
+The primary field `id` is inherited from `danio.Model`. There are the corresponding database table schema:
+
 ```sql
 CREATE TABLE `cat` (
 `id` int NOT NULL AUTO_INCREMENT COMMENT '',
 `name` varchar(255) NOT NULL  COMMENT 'cat name',
 `age` int NOT NULL  COMMENT '',
-PRIMARY KEY (`id`),
-) ENGINE=InnoDB  DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;;
+`note` text   COMMENT '',
+`gender` int NOT NULL  COMMENT '',
+PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
-We can define more detail by `danio.field` params:
+### Class Attribute and Instance Attribute
+
+Type checkers(mypy, pyright) know the difference between them, no plugin or generated code needed:
+
+```python
+cat = Cat(name="dangdang", age=5)
+Cat.age  # Col[int], a field to build queries
+cat.age  # int, a normal value
+
+Cat.where(Cat.age > 1)
+Cat.where(Cat.age == "1")  # error from type checker
+Cat.where(Cat.agee == 1)  # error from type checker
+Cat(age="1")  # error from type checker
+```
+
+Keyword arguments of `where(...).update(age=1)` are not checked by type checkers.
+
+### Params
+
+```python
+def col(
+    field_cls: typing.Optional[typing.Type[Field]] = None,
+    *,
+    type: str = "",
+    name: str = "",
+    comment: str = "",
+    default: typing.Any = Field.FieldDefault,
+    primary: bool = False,
+    auto_increment: bool = False,
+) -> typing.Any
+```
 
 * Define a different name in database:
 
-    `name: str = danio.field(danio.CharField, name="name_in_database")`
+    `name: danio.Col[str] = danio.col(name="name_in_database")`
 
 * Define a custom type:
 
-    `name: str = danio.field(danio.CharField, type="varchar(16)")`
+    `name: danio.Col[str] = danio.col(type="varchar(16)")`
 
-* Define default value(Only affect model layer, **will not** set database field default'):
+* Define default value(Only affect model layer, **will not** set database field default), it can be a function too:
 
-    `age: int = danio.field(danio.IntField, default=1)`
+    `age: danio.Col[int] = danio.col(default=1)`
 
-* Define auto increment:
+    `tags: danio.Col[typing.List[str]] = danio.col(danio.JsonField, default=list)`
 
-    `id: int = danio.field(danio.IntField, auto_increment=True)`
+* Define primary field:
 
-* Define enum class(Only affect model layer, danio will load database value to defined enum):
+    `id: danio.Col[int] = danio.col(danio.BigIntField, primary=True, auto_increment=True)`
 
-    `gender: Gender = danio.field(danio.IntField, enum=Gender, default=Gender.FEMALE)`
+* Define nullable field by `Optional`, default is `None`:
 
-Danio provide fields for now(It's easy to define custom field too):
+    `note: danio.Col[typing.Optional[str]] = danio.col()`
 
-* TinyField, SmallIntField, IntField, BigIntField
-* BoolField(actually use tinyint in database by default), FloatField, DecimalField 
-* CharField, TextField
-* TimeField, DateField, DateTimeField
+* Define enum class(Only affect model layer, danio will load database value to defined enum), default is the first one. Nullable enum is not supported:
+
+    `gender: danio.Col[Gender] = danio.col(danio.IntField, default=Gender.FEMALE)`
+
+`= danio.col()` is always required.
+
+### Field class
+
+`field_cls` can be omitted for these types:
+
+| Python type | Field class |
+|---|---|
+| `int` | `IntField` |
+| `bool` | `BoolField`(actually use tinyint in database by default) |
+| `float` | `FloatField` |
+| `str` | `CharField` |
+| `datetime.datetime` | `DateTimeField` |
+| `datetime.date` | `DateField` |
+| `datetime.timedelta` | `TimeField` |
+
+Others must be passed, `danio.SchemaException` will be raised otherwise:
+
+* TinyIntField, SmallIntField, BigIntField
+* DecimalField, eg: `price: danio.Col[decimal.Decimal] = danio.col(danio.DecimalField, type="decimal(10,2)")`
+* TextField
+* BytesField, BlobField
 * JsonField(actually use varchar in database by default)
+* [Custom field](custom_field.md)
 
-### By `typing.Annotated`(**Required in python3.11**)
+### Write table information to code
 
-eg:
+Danio can write the table information to the model as comments, call it again after the model is changed:
 
 ```python
-import typing
-import dataclasses
-import danio
-
-@danio.model
-class Cat(danio.Model):
-    id: typing.Annotated[int, danio.IntField(primary=True, auto_increment=True)] = 0
-    name: typing.Annotated[str, danio.CharField(comment="cat name")] = ""
-    age: typing.Annotated[int, danio.IntField] = 0
+await danio.manage.write_model_hints(database, Cat)
 ```
 
-One `Annotated` type can be shared by many fields:
+Then the model file will be updated like:
+
+```python
+class Cat(danio.Model):
+    # --------------------Danio Hints--------------------
+    # TABLE NAME: cat
+    # TABLE IS MIGRATED!
+    # id: `id` int NOT NULL AUTO_INCREMENT COMMENT ''
+    # name: `name` varchar(255) NOT NULL  COMMENT 'cat name'
+    # age: `age` int NOT NULL  COMMENT ''
+    # --------------------Danio Hints--------------------
+    name: danio.Col[str] = danio.col(comment="cat name")
+    age: danio.Col[int] = danio.col()
+```
+
+### Other ways to define field
+
+These ways are still supported, and can be used together with `Col` in one model. But type checkers don't know `Cat.age` is a field.
+
+By `danio.field`:
+
+```python
+@danio.model
+class Cat(danio.Model):
+    name: str = danio.field(danio.CharField, comment="cat name")
+    age: int = danio.field(danio.IntField, default=1)
+    note: typing.Optional[str] = danio.field(danio.TextField, not_null=False, default=None)
+    gender: Gender = danio.field(danio.IntField, enum=Gender)
+```
+
+By `typing.Annotated`, one `Annotated` type can be shared by many fields:
 
 ```python
 Name = typing.Annotated[str, danio.CharField(type="varchar(64)")]
@@ -96,53 +167,39 @@ Name = typing.Annotated[str, danio.CharField(type="varchar(64)")]
 class User(danio.Model):
     first_name: Name = ""
     last_name: Name = ""
+    age: typing.Annotated[int, danio.IntField] = 0
 ```
 
-### Class Attribute and Instance Attribute
+For type checkers, use the upcase class attribute(`User.AGE` is same as `User.age`) in queries, and let danio write its type hints to the source file, `import typing` is needed in it:
 
-By `dataclasses` we can access model field by class attribute, eg:
-```python
-user = User()
-User.id  # IntField(...)
-user.id  # 1
-```
-and danio will also generate a upcase class atrribute for distinguish with instance atrribute, eg:
-```python
-User.ID  # IntField(...)
-User.ID == User.id  # True
-```
-event more, you can use danio to auto write model type hints in code, like:
 ```python
 await danio.manage.write_model_hints(database, User)
 ```
+
 Then the user model file will be updated like:
+
 ```python
 class User(danio.Model):
     # --------------------Danio Hints--------------------
     # TABLE NAME: user
     # TABLE IS MIGRATED!
-    ID: typing.ClassVar[danio.Field]  # "id" serial PRIMARY KEY NOT NULL
-    NAME: typing.ClassVar[danio.Field]  # "name" varchar(255)  NOT NULL
-    AGE: typing.ClassVar[danio.Field]  # "age" int  NOT NULL
-    CREATED_AT: typing.ClassVar[
-        danio.Field
-    ]  # "created_at" timestamp without time zone  NOT NULL
-    UPDATED_AT: typing.ClassVar[
-        danio.Field
-    ]  # "updated_at" timestamp without time zone  NOT NULL
-    GENDER: typing.ClassVar[danio.Field]  # "gender" int  NOT NULL
+    # id: `id` int NOT NULL AUTO_INCREMENT COMMENT ''
+    FIRST_NAME: typing.ClassVar[danio.Field]  # `first_name` varchar(64) NOT NULL  COMMENT ''
+    LAST_NAME: typing.ClassVar[danio.Field]  # `last_name` varchar(64) NOT NULL  COMMENT ''
+    AGE: typing.ClassVar[danio.Field]  # `age` int NOT NULL  COMMENT ''
     # --------------------Danio Hints--------------------
-
-    class Gender(enum.Enum):
-        MALE = 0
-        FEMALE = 1
-        OTHER = 2
-
-    id: typing.Annotated[int, danio.IntField(primary=True, type="serial")] = 0
-    name: typing.Annotated[str, danio.CharField(comment="User name")] = ""
-    age: typing.Annotated[int, danio.IntField] = 0
     ...
 ```
+
+To change an old model to `Col`:
+
+```python
+age: typing.Annotated[int, danio.IntField(comment="age")] = 1
+# to
+age: danio.Col[int] = danio.col(comment="age", default=1)
+```
+
+The table is not changed, no migration needed. If a model redefines `id` by the old ways, pyright in standard mode reports that its type is different from `danio.Model`, use `Col` to fix it.
 
 ## Index
 
@@ -151,15 +208,11 @@ Danio store index information in model's classvar `_table_*_keys`, eg:
 ```python
 @danio.model
 class UserProfile(danio.Model):
-    user_id: int = danio.field(danio.IntField)
-    level: int = danio.field(danio.IntField)
+    user_id: danio.Col[int] = danio.col()
+    level: danio.Col[int] = danio.col()
 
-    _table_index_keys: typing.ClassVar[
-        typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]
-    ] = ((level, user_id,),)
-    _table_unique_keys: typing.ClassVar[
-        typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]
-    ] = (("user_id",),)
+    _table_index_keys = ((level, user_id),)
+    _table_unique_keys = (("user_id",),)
 ```
 
 or
@@ -168,15 +221,15 @@ or
 ```python
 @danio.model
 class UserProfile(danio.Model):
-    user_id: typing.Annotated[int, danio.IntField] = 0
-    level: typing.Annotated[int, danio.IntField] = 0
+    user_id: danio.Col[int] = danio.col()
+    level: danio.Col[int] = danio.col()
 
     @classmethod
-    def get_table_index_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
-        return ((cls.LEVEL, cls.USER_ID),)
+    def get_table_index_keys(cls) -> typing.Tuple[typing.Tuple[typing.Any, ...], ...]:
+        return ((cls.level, cls.user_id),)
 
     @classmethod
-    def get_table_unique_keys(cls) -> typing.Tuple[typing.Tuple[typing.Union[Field, str], ...], ...]:
+    def get_table_unique_keys(cls) -> typing.Tuple[typing.Tuple[typing.Any, ...], ...]:
         return (("user_id",),)
 ```
 
@@ -196,8 +249,8 @@ Danio use dataclasses's way to inherit, we can define a base model first:
 ```python
 @danio.model
 class Pet(danio.Model):
-    name: str = danio.field(danio.CharField)
-    age: int = danio.field(danio.IntField)
+    name: danio.Col[str] = danio.col()
+    age: danio.Col[int] = danio.col()
 
     _table_abstracted: typing.ClassVar[bool] = True
     _table_index_keys = ((age,),)
@@ -207,16 +260,16 @@ Then we inherit Pet:
 ```python
 @danio.model
 class Cat(Pet):
-    weight: int = danio.field(danio.IntField)
+    weight: danio.Col[int] = danio.col()
 ```
 So Cat has 4 field now: *id, name, age and weight*.We can disable or redefine a field:
 ```python
 @danio.model
 class Dog(Pet):
     name: str = ""
-    age: int = danio.field(danio.SmallIntField)
+    age: danio.Col[int] = danio.col(danio.SmallIntField)
 ```
-Now Cat got 3 fields: *id, age, weight*.We can still use `name` variable as a normal dataclass's variable.And all Cat and Dog got same one index by field age.We can change this index too:
+Now Dog got 2 fields: *id, age*.We can still use `name` variable as a normal dataclass's variable.And all Cat and Dog got same one index by field age.We can change this index too:
 ```python
 @danio.model
 class Fish(Pet):
