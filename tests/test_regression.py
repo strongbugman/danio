@@ -720,9 +720,6 @@ def test_bind_text_same_as_sqlalchemy(scheme, query):
         return
     values = {k: v for k, v in BIND_VALUES.items() if k in names}
     sql, args = binding.bind_text(query, values, connection._dialect, style)
-    if style == "qmark":
-        # % is not supported by _compile() of SQLite
-        query, sql = query.replace("5%", "5"), sql.replace("5%", "5")
     old_sql, old_args, *_ = connection._compile(
         sqlalchemy.text(query).bindparams(**values)
     )
@@ -816,3 +813,22 @@ async def test_bulk_update_is_atomic(db):
     assert await Animal.where(Animal.name == "ok", database=db).fetch_count() == 0
     await Animal.bulk_update(items, database=db)
     assert await Animal.where(Animal.name == "ok", database=db).fetch_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query, values, expected",
+    [
+        ("SELECT 'a%', 5 % 3", None, ("a%", 2)),
+        ("SELECT 'a%', 5 % 3, :v", {"v": "x%"}, ("a%", 2, "x%")),
+        ("SELECT '%s %(v)s %c %%'", None, ("%s %(v)s %c %%",)),
+    ],
+)
+async def test_percent_in_raw_sql(db, query, values, expected):
+    rows = [
+        await db.fetch_one(query, values),
+        *await db.fetch_all(query, values),
+        *[row async for row in db.iterate(query, values)],
+    ]
+    assert [tuple(r[i] for i in range(len(expected))) for r in rows] == [expected] * 3
+    await db.execute("DELETE FROM animal WHERE animal_name LIKE 'a%'")

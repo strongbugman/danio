@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.2 (2026-12-24)
+
+### Fixes
+
+* SQLite: raw sql with `%`, like `LIKE 'a%'`, raised `ValueError`, `KeyError` or `TypeError`.
+
 ## 0.9.1 (2026-12-24)
 
 ### Performance

@@ -8,5 +8,6 @@ Changes:
 * only modules used by danio are kept, `execute()` is implemented by danio's backends
 * connection is released if a transaction failed to start, commit or rollback
 * values of `execute()` are bound by binding.py, which is much faster for many values
+* SQLite: `%` in raw sql is supported
 * transaction `mode` is refused by backends which don't support it
 """

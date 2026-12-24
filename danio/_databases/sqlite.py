@@ -165,8 +165,6 @@ class SQLiteConnection(ConnectionBackend):
         result_map = None
 
         if not isinstance(query, DDLElement):
-            compiled_params = sorted(compiled.params.items())
-
             params = compiled.construct_params()
             for key in compiled.positiontup:
                 raw_val = params[key]
@@ -184,16 +182,9 @@ class SQLiteConnection(ConnectionBackend):
                 compiled._loose_column_name_matching,
             )
 
-            mapping = {
-                key: "$" + str(i) for i, (key, _) in enumerate(compiled_params, start=1)
-            }
-            compiled_query = compiled.string % mapping
             result_map = compiled._result_columns
 
-        else:
-            compiled_query = compiled.string
-
-        query_message = compiled_query.replace(" \n", " ").replace("\n", " ")
+        query_message = compiled.string.replace(" \n", " ").replace("\n", " ")
         logger.debug(
             "Query: %s Args: %s", query_message, repr(tuple(args)), extra=LOG_EXTRA
         )
